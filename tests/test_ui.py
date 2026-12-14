@@ -15,9 +15,15 @@ def qapp():
 def test_fit_block_single_line_widens_without_wrap(qapp):
     from PySide6.QtCore import QRectF
 
-    from screen_translator.ui.overlay import fit_block
-    plan = fit_block("Защита в ближнем бою + 15", QRectF(100, 100, 120, 22), 22, 1.0, QRectF(0, 0, 1920, 1080), True)
-    assert not plan.wrap and plan.rect.width() >= 120 and plan.rect.left() >= 0
+    from PySide6.QtGui import QFont, QFontMetricsF
+
+    from screen_translator.ui.overlay import FONT_FAMILY, fit_block
+    text = "Защита в ближнем бою + 15"
+    f = QFont(FONT_FAMILY)
+    f.setPixelSize(12)
+    w = max(60.0, QFontMetricsF(f).horizontalAdvance(text) - 70)  # перевод на ~70 px длиннее оригинала
+    plan = fit_block(text, QRectF(100, 100, w, 22), 22, 1.0, QRectF(0, 0, 1920, 1080), True)
+    assert not plan.wrap and plan.rect.width() >= w and plan.rect.left() >= 0
 
 
 def test_fit_block_paragraph_grows_down_within_screen(qapp):

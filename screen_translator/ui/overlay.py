@@ -474,7 +474,7 @@ def fit_block(text: str, rect: QRectF, line_h: float, scale: float, bounds: QRec
         # Справа на той же высоте стоит другая надпись (меню, таблица): занимаем место до неё,
         # а если не хватает — уменьшаем шрифт сильнее, чтобы не залезть на соседа.
         # Далёкий «сосед» (соседняя колонка, боковая панель) — не повод вытягивать строку через полэкрана.
-        room = max(room, min(right - r.left() - 4, max(r.width() * 1.3, r.width() + 60)))
+        room = max(room, min(right - r.left() - 4, max(r.width() * 1.3, r.width() + 100)))
         steps = (1.0, 0.92, 0.85, 0.78, 0.7)
     elif single:
         # Справа соседей нет, но там может быть картинка: немного места берём, дальше уменьшаем.
@@ -506,7 +506,7 @@ def fit_block(text: str, rect: QRectF, line_h: float, scale: float, bounds: QRec
             need = fm.horizontalAdvance(text) + 4
             if need <= width + 1:
                 return FitPlan(_widen(r, need, bounds), QFont(font), Qt.AlignLeft | Qt.AlignVCenter, wrap=False)
-        elif r.width() < 250 and need <= min(max(r.width() * 1.3, r.width() + 60), bounds.right() - r.left() - 2):
+        elif r.width() < 250 and need <= min(max(r.width() * 1.3, r.width() + 100), bounds.right() - r.left() - 2):
             # Короткая надпись (характеристика в игре): чуть вправо, если там есть место в том же окне.
             return FitPlan(_widen(r, need, bounds), QFont(font), Qt.AlignLeft | Qt.AlignVCenter, wrap=False)
         # Длинный перевод короткой надписи: переносим на вторую-третью строку в той же колонке и чуть
