@@ -313,11 +313,27 @@ class SettingsWindow(QWidget):
         gl.addLayout(row)
         v.addWidget(g)
 
-        g = QGroupBox("Важно для игр")
+        g = QGroupBox("Полноэкранные игры")
         gl = QVBoxLayout(g)
-        gl.addWidget(muted("Переключите игру в режим «Оконный без рамки» (Borderless / Windowed Fullscreen). "
-                           "В эксклюзивном полноэкранном режиме Windows не показывает поверх игры другие окна, "
-                           "поэтому перевод не будет виден. В Battle Brothers: Options → Video → Window Mode."))
+        self.ingame = tip(QCheckBox("Показывать перевод внутри игры (работает и в полноэкранном режиме)"),
+                          "Программа подключается к игре из списка и рисует перевод прямо в её кадре —\n"
+                          "так же, как оверлеи Steam и Discord. Нужно для игр, поверх которых обычные окна\n"
+                          "не видны (Battle Brothers в полноэкранном режиме и «без рамки»).\n"
+                          "Не добавляйте сюда сетевые игры с античитом: он может принять это за чит.")
+        self.ingame.setChecked(self.s.ingame)
+        self.ingame.toggled.connect(lambda on: self._set("ingame", on))
+        gl.addWidget(self.ingame)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Игры (имя exe):"))
+        self.ingame_games = tip(QLineEdit(", ".join(self.s.ingame_games)),
+                                "Имена файлов игр через запятую, например: BattleBrothers.exe, Game.exe\n"
+                                "Имя видно в Диспетчере задач → Подробности.")
+        self.ingame_games.editingFinished.connect(
+            lambda: self._set("ingame_games", [x.strip() for x in self.ingame_games.text().split(",") if x.strip()]))
+        row.addWidget(self.ingame_games, 1)
+        gl.addLayout(row)
+        gl.addWidget(muted("Для остальных игр включите режим «Оконный без рамки» (Borderless): в обычном "
+                           "полноэкранном режиме окна поверх игры не видны."))
         v.addWidget(g)
         v.addStretch(1)
         return w
@@ -803,6 +819,8 @@ class SettingsWindow(QWidget):
         self.threads.setValue(self.s.cpu_threads)
         self.conf.setValue(round(self.s.min_confidence * 100))
         (self.prof_games if self.s.profile == "games" else self.prof_reading).setChecked(True)
+        self.ingame.setChecked(self.s.ingame)
+        self.ingame_games.setText(", ".join(self.s.ingame_games))
         self.ai_check.setChecked(self.s.ai)
         self.ai_gpu.setCurrentIndex(["auto", "on", "off"].index(self.s.ai_gpu))
         (self.area_region if self.s.area == "region" and self.s.region else self.area_screen).setChecked(True)

@@ -229,7 +229,7 @@ class Worker(threading.Thread):
         finally:
             if self.after_capture:
                 self.after_capture()
-        if self.own_windows:
+        if self.own_windows and frame.source == "screen":
             try:
                 mask_rects(frame, self.own_windows())
             except Exception as e:  # маска — не повод останавливать перевод

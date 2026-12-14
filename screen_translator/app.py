@@ -175,6 +175,45 @@ def run_gui(args) -> int:
         cuda = Signal(str, str, int)
         ai = Signal(str, str, int)
 
+    class SwitchGrabber:
+        """Снимок экрана — или кадр изнутри игры, если программа к ней подключена (полноэкранный режим)."""
+
+        def __init__(self, ctl):
+            from screen_translator.core.capture import Grabber
+            self.ctl = ctl
+            self.screen = Grabber()
+
+        def grab(self, monitor_index, region=None):
+            link = self.ctl.link
+            if link is not None:
+                import numpy as np
+                try:
+                    img = link.grab()
+                    if img is None:
+                        img = link.last_frame
+                except Exception:  # игру только что закрыли
+                    img = None
+                if img is not None:
+                    from screen_translator.core.capture import Frame
+                    ox, oy = link.origin
+                    h, w = img.shape[:2]
+                    left, top = ox, oy
+                    if region:
+                        mon = self.screen.monitor(monitor_index)
+                        x0, y0 = max(0, mon.left + region[0] - ox), max(0, mon.top + region[1] - oy)
+                        x1, y1 = min(w, x0 + region[2]), min(h, y0 + region[3])
+                        if x1 - x0 >= 8 and y1 - y0 >= 8:
+                            img = img[y0:y1, x0:x1]
+                            left, top = ox + x0, oy + y0
+                    return Frame(np.ascontiguousarray(img), left, top, Monitor(0, ox, oy, w, h), "game")
+            return self.screen.grab(monitor_index, region)
+
+        def monitor(self, i):
+            return self.screen.monitor(i)
+
+        def close(self):
+            self.screen.close()
+
     class Controller(QObject):
         status_changed = Signal(str, str)
         running_changed = Signal(bool)
@@ -225,6 +264,11 @@ def run_gui(args) -> int:
             self._fg_timer = QTimer(self)
             self._fg_timer.timeout.connect(self._log_foreground)
             self._fg_timer.start(1000)
+            self.link = None                 # связь с игрой (перевод внутри игры)
+            self._injected: dict[int, float] = {}
+            self._ingame_timer = QTimer(self)
+            self._ingame_timer.timeout.connect(self._ingame_tick)
+            self._ingame_timer.start(1000)
             self._build_tray()
             self.hotkeys = HotkeyManager(lambda name: self.bridge.hotkey.emit(name),
                                          lambda msg: self.bridge.hotkey_error.emit(msg))
@@ -251,7 +295,7 @@ def run_gui(args) -> int:
                 self.worker.stop()
                 self.worker.join(timeout=5)
             s = self.settings
-            self.worker = Worker(lambda: make_engine(s), self._spec(),
+            self.worker = Worker(lambda: make_engine(s), self._spec(), make_grabber=lambda: SwitchGrabber(self),
                                  on_result=lambda r, k: self.bridge.result.emit(r, k),
                                  on_status=lambda c, t: self.bridge.status.emit(c, t),
                                  before_capture=self._before_capture, after_capture=self._after_capture,
@@ -273,6 +317,60 @@ def run_gui(args) -> int:
                     r = (int(g.left() * k), int(g.top() * k), int((g.right() + 1) * k), int((g.bottom() + 1) * k))
                 rects.append(r)
             self._own_rects = rects
+
+        def _ingame_tick(self) -> None:
+            """Раз в секунду: подключиться к игре из списка, держать «пульс», заметить, что игра закрылась."""
+            from screen_translator import ingame
+            link = self.link
+            if link is not None:
+                if not self.settings.ingame or not ingame.link_alive(link):
+                    self._set_link(None)
+                    return
+                link.beat()
+                return
+            if not self.settings.ingame or not ingame.supported():
+                return
+            for pid, exe in ingame.find_processes(self.settings.ingame_games):
+                new = ingame.GameLink.open(pid, exe)
+                if new is None:
+                    if pid in self._injected:
+                        continue  # уже пробовали: библиотека не поднялась — не долбим игру
+                    self._injected[pid] = time.monotonic()
+                    try:
+                        ingame.inject(pid)
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("Не удалось подключиться к %s: %s", exe, e)
+                        self.notify(f"Не удалось подключиться к игре {exe}: {e}. Перевод будет обычным окном "
+                                    "поверх (виден в режиме «Оконный»).")
+                        continue
+                    for _ in range(40):
+                        time.sleep(0.05)
+                        new = ingame.GameLink.open(pid, exe)
+                        if new:
+                            break
+                if new is not None:
+                    self._set_link(new)
+                    return
+
+        def _set_link(self, link) -> None:
+            old = self.link
+            self.link = link
+            self.overlay.set_sink(link)
+            if link is not None:
+                link.beat()
+                log.info("Перевод рисуется внутри игры %s (pid %d, перехват %d)", link.exe, link.pid,
+                         link.get("hook_mode"))
+                self.notify(f"Подключился к игре {link.exe}: перевод будет виден и в полноэкранном режиме.",
+                            info=True)
+                if self.worker:
+                    self.worker.reset()
+                    if self.running:
+                        self.worker.translate_now()
+            elif old is not None:
+                log.info("Игра %s закрылась или отключена: перевод снова обычным окном", old.exe)
+                old.close()
+            if self.worker:
+                self.worker.reset()
 
         def _log_foreground(self) -> None:
             """Журнал для разбора «перевод пропадает, когда активна игра»: какое окно впереди и выше ли перевод."""
@@ -502,6 +600,8 @@ def run_gui(args) -> int:
                 self._update_tray_labels()
             if "glossaries" in keys:
                 self.reload_glossaries()
+            if "ingame" in keys and not s.ingame and self.link is not None:
+                self._set_link(None)
             if keys & {"gpu", "cpu_threads", "ai", "ai_gpu"}:
                 self.start_worker()
             if "profile" in keys:

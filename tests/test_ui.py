@@ -113,3 +113,39 @@ def test_settings_window_builds(qapp, monkeypatch):
     ctl.ai_state.emit("downloading", "Скачиваю модель ИИ… 10 %", 10)
     assert w.ai_bar.value() == 10 and not w.ai_btn.isVisibleTo(w)
 
+
+
+def test_overlay_draws_into_game_sink(qapp):
+    """Перевод внутри игры: окно не показывается, картинка уходит в игру; спрятать — ov_on=0."""
+    from screen_translator.core.engine import Result
+    from screen_translator.core.layout import Block, Line
+    from screen_translator.ui.overlay import Overlay
+
+    class Sink:
+        size = (640, 360)
+        origin = (100, 50)
+
+        def __init__(self):
+            self.shown, self.hidden = [], 0
+
+        def show(self, bits, w, h):
+            self.shown.append((bytes(bits), w, h))
+
+        def hide(self):
+            self.hidden += 1
+
+    o = Overlay()
+    sink = Sink()
+    o.set_sink(sink)
+    b = Block([Line("Hello there, traveller.", (150, 100, 400, 124))], "Привет, путник.", (20, 20, 20), (230, 230, 230))
+    o.show_result(Result([b], None, (100, 50, 640, 360)))
+    assert not super(Overlay, o).isVisible()       # настоящее окно не показано
+    bits, w, h = sink.shown[-1]
+    assert (w, h) == (640, 360) and len(bits) == 640 * 360 * 4
+    import numpy as np
+    a = np.frombuffer(bits, np.uint8).reshape(h, w, 4)
+    assert a[50:74, 50:300, 3].max() > 200          # плашка там, где текст (с учётом начала клиентской области)
+    assert a[300:, :, 3].max() == 0                 # внизу пусто
+    o.hide()
+    assert sink.hidden >= 1 and not o.isVisible()
+    o.set_sink(None)

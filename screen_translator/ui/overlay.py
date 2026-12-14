@@ -13,7 +13,7 @@ import logging
 import sys
 
 from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QPainter, QPainterPath, QPen, QTextOption
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QTextOption
 from PySide6.QtWidgets import QWidget
 
 from screen_translator.core.capture import Monitor
@@ -78,6 +78,8 @@ class Overlay(QWidget):
         self._screen = None
         self._dpr = 1.0
         self._origin = (0, 0)           # физические координаты левого верхнего угла экрана
+        self.sink = None                # связь с игрой: перевод рисуется внутри игры, а не в этом окне
+        self._sink_hidden = True
         self._topmost = QTimer(self)
         self._topmost.timeout.connect(self._keep_on_top)
         self._topmost.start(300)  # игры в режиме «без рамки» часто сами встают поверх всех — возвращаемся наверх
@@ -113,19 +115,100 @@ class Overlay(QWidget):
         if self.isVisible():
             self._apply_native()
 
+    # --- показ внутри игры ---
+    def set_sink(self, link) -> None:
+        """link — GameLink: дальше перевод рисуется внутри игры; None — снова обычным окном поверх."""
+        if link is self.sink:
+            return
+        old_visible = self.isVisible()
+        if self.sink is not None:
+            try:
+                self.sink.hide()
+            except Exception:
+                pass
+        self.sink = link
+        if link is not None:
+            QWidget.hide(self)
+            self._sink_hidden = not old_visible
+            self._dpr = 1.0
+        else:
+            self._screen = None
+            if old_visible and self.result and self.result.blocks and not self.user_hidden:
+                QWidget.show(self)
+        self._push()
+
+    def _bounds(self) -> QRectF:
+        if self.sink is not None:
+            w, h = self.sink.size
+            return QRectF(0, 0, max(1, w), max(1, h))
+        return QRectF(self.rect())
+
+    def _push(self) -> None:
+        link = self.sink
+        if link is None:
+            return
+        res = self.result
+        try:
+            if self._sink_hidden or self.user_hidden or not res or not res.blocks:
+                link.hide()
+                return
+            w, h = link.size
+            if w <= 0 or h <= 0:
+                return
+            self._origin = link.origin
+            self._dpr = 1.0
+            img = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
+            img.fill(0)
+            p = QPainter(img)
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setRenderHint(QPainter.TextAntialiasing)
+            if self.display == "subs":
+                self._paint_subs(p, res.blocks)
+            else:
+                self._paint_over(p, res.blocks)
+            p.end()
+            link.show(img.constBits(), w, h)
+        except Exception:
+            log.exception("перевод внутри игры")
+
+    def isVisible(self) -> bool:  # noqa: N802
+        if self.sink is not None:
+            return not self._sink_hidden
+        return super().isVisible()
+
+    def show(self) -> None:
+        if self.sink is not None:
+            self._sink_hidden = False
+            self._push()
+            return
+        super().show()
+
+    def hide(self) -> None:
+        if self.sink is not None:
+            self._sink_hidden = True
+            self._push()
+            return
+        super().hide()
+
+    def update(self) -> None:
+        if self.sink is not None:
+            self._push()
+            return
+        super().update()
+
     def _keep_on_top(self) -> None:
-        if self.isVisible():
+        if self.sink is None and self.isVisible():
             winutil.raise_topmost(int(self.winId()))
 
     # --- данные ---
     def show_result(self, res: Result | None) -> None:
         self.result = res
-        if res is not None:
+        if res is not None and self.sink is None:
             self.place_on(res.monitor)
         if res and res.blocks and not self.user_hidden:
             if not self.isVisible():
                 self.show()
-            else:
+            elif self.sink is None:
                 winutil.raise_topmost(int(self.winId()))
         self.update()
 
@@ -165,7 +248,7 @@ class Overlay(QWidget):
         p.end()
 
     def _paint_over(self, p: QPainter, blocks: list[Block]) -> None:
-        bounds = QRectF(self.rect())
+        bounds = self._bounds()
         for b in blocks:
             rect = self.to_local(b.box)
             line_h = b.line_h / self._dpr
@@ -191,7 +274,7 @@ class Overlay(QWidget):
             return
         items.sort(key=lambda b: (b.box[1], b.box[0]))
         text = "\n".join(b.translation for b in items)
-        W, H = self.width(), self.height()
+        W, H = self._bounds().width(), self._bounds().height()
         box_w = min(W * 0.84, 1500)
         font = QFont(FONT_FAMILY)
         # Длинный текст (событие на полэкрана): сначала уменьшаем шрифт до 70 %, потом обрезаем.

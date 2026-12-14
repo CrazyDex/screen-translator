@@ -26,6 +26,7 @@ class Frame:
     left: int        # где на рабочем столе левый верхний угол кадра (физические пиксели)
     top: int
     monitor: Monitor
+    source: str = "screen"  # screen — снимок экрана; game — кадр, полученный изнутри игры
 
     @property
     def rgb(self) -> np.ndarray:

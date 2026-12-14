@@ -81,12 +81,42 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: python -m pytest -q tests 2>&1 | tee pytest.log; test ${PIPESTATUS[0]} -eq 0 || { echo "::error::$(grep -E '^(FAILED|ERROR)' pytest.log | head -5 | tr '\n' ' ')"; exit 1; }
 
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x86
+
+      - name: Библиотека для показа внутри игр (32 бит)
+        shell: cmd
+        run: |
+          cd native\ingame
+          cl /nologo /O2 /W3 /LD stoverlay.c /Fe:stoverlay32.dll opengl32.lib gdi32.lib user32.lib kernel32.lib || exit /b 1
+          cl /nologo /O2 /W3 st_inject.c /Fe:st_inject32.exe || exit /b 1
+          cl /nologo /O2 /W3 gltest.c /Fe:gltest32.exe opengl32.lib gdi32.lib user32.lib || exit /b 1
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Библиотека для показа внутри игр (64 бит)
+        shell: cmd
+        run: |
+          cd native\ingame
+          cl /nologo /O2 /W3 /LD stoverlay.c /Fe:stoverlay64.dll opengl32.lib gdi32.lib user32.lib kernel32.lib || exit /b 1
+          cl /nologo /O2 /W3 st_inject.c /Fe:st_inject64.exe || exit /b 1
+          cl /nologo /O2 /W3 gltest.c /Fe:gltest64.exe opengl32.lib gdi32.lib user32.lib || exit /b 1
+
+      - name: Проверка показа внутри игры (тестовая OpenGL-программа)
+        run: |
+          python packaging/test_ingame.py native/ingame 32
+          python packaging/test_ingame.py native/ingame 64 || echo "::warning::Показ внутри 64-битных игр не прошёл проверку"
+
       - name: Сборка exe (PyInstaller)
         run: |
           python packaging/make_version_info.py
           pyinstaller packaging/ScreenTranslator.spec --noconfirm --log-level WARN
           cp screen_translator/VERSION dist/ScreenTranslator/VERSION
           mkdir -p dist/ScreenTranslator/models && cp -r models/opus-mt-tc-big-en-ru dist/ScreenTranslator/models/
+          mkdir -p dist/ScreenTranslator/ingame && cp native/ingame/stoverlay32.dll native/ingame/stoverlay64.dll native/ingame/st_inject32.exe native/ingame/st_inject64.exe dist/ScreenTranslator/ingame/
           du -sh dist/ScreenTranslator dist/ScreenTranslator/_internal dist/ScreenTranslator/models
 
       - name: ИИ-переводчик llama.cpp (сборка Vulkan)

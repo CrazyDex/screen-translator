@@ -67,6 +67,8 @@ class Settings:
     min_confidence: float = 0.6        # строки, в которых распознавание не уверено, не переводим
     ai: bool = False                   # уточнять перевод ИИ (TranslateGemma), если модель скачана
     ai_gpu: str = "auto"               # где работает ИИ: auto / on (видеокарта) / off (процессор)
+    ingame: bool = True                # показывать перевод внутри игры (полноэкранный режим) для игр из списка
+    ingame_games: list[str] = field(default_factory=lambda: ["BattleBrothers.exe"])
 
     # Профили: «Игры» и «Сайты и программы»
     profile: str = "games"
@@ -95,6 +97,10 @@ class Settings:
         self.profile = pick(self.profile, PROFILES, d.profile)
         if not isinstance(self.profiles, dict):
             self.profiles = {}
+        self.ingame = bool(self.ingame)
+        if not isinstance(self.ingame_games, list):
+            self.ingame_games = list(d.ingame_games)
+        self.ingame_games = [str(x).strip() for x in self.ingame_games if str(x).strip()][:20]
         self.interval_ms = int(min(5000, max(300, _num(self.interval_ms, d.interval_ms))))
         self.manual_hide_s = int(min(120, max(0, _num(self.manual_hide_s, 0))))
         self.font_scale = float(min(2.5, max(0.5, _num(self.font_scale, 1.0))))
