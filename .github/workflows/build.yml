@@ -93,10 +93,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG=$(gh api repos/ggml-org/llama.cpp/releases/latest --jq .tag_name)
-          gh api repos/ggml-org/llama.cpp/releases/tags/$TAG --jq '.assets[].name' > /tmp/assets.txt
-          ASSET=$(grep -iE 'win.*vulkan.*x64.*\.zip$' /tmp/assets.txt | grep -viE 'cudart' | head -1 || true)
-          if [ -z "$ASSET" ]; then echo "::error::нет сборки Vulkan в $TAG: $(grep -i win /tmp/assets.txt | tr '\n' ' ')"; exit 1; fi
+          # Ищем последний выпуск llama.cpp, где есть сборка для Windows с Vulkan.
+          gh api "repos/ggml-org/llama.cpp/releases?per_page=15" --jq '.[] | .tag_name as $t | .assets[] | "\($t) \(.name)"' > /tmp/assets.txt
+          echo "::notice::llama.cpp: $(head -c 600 /tmp/assets.txt | tr '\n' ' ')"
+          LINE=$(grep -iE ' [^ ]*win[^ ]*vulkan[^ ]*x64[^ ]*\.zip$' /tmp/assets.txt | grep -viE 'cudart' | head -1 || true)
+          if [ -z "$LINE" ]; then echo "::error::нет сборки llama.cpp для Windows с Vulkan"; exit 1; fi
+          TAG=${LINE%% *}; ASSET=${LINE#* }
           echo "::notice::llama.cpp $TAG ($ASSET)"
           gh release download "$TAG" --repo ggml-org/llama.cpp --pattern "$ASSET" --dir /tmp/llama
           mkdir -p dist/ScreenTranslator/llm
