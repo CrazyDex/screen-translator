@@ -18,8 +18,8 @@
 #ifndef GL_BGRA_EXT
 #define GL_BGRA_EXT 0x80E1
 #endif
-#ifndef GL_CLAMP_TO_EDGE
-#define GL_CLAMP_TO_EDGE 0x812F
+#ifndef GL_UNPACK_ROW_LENGTH
+#define GL_UNPACK_ROW_LENGTH 0x0CF2
 #endif
 
 typedef BOOL(WINAPI *SwapFn)(HDC);
@@ -30,6 +30,7 @@ static HGLRC my_ctx;
 static HDC my_dc;
 static GLuint tex;
 static LONG tex_seq = -1;
+static int tex_pw, tex_ph, tex_w, tex_h; /* размер текстуры (степень двойки — для старого OpenGL) и картинки */
 static SwapFn orig_wgl, orig_gdi;
 static DWORD tls_busy = TLS_OUT_OF_INDEXES;
 
@@ -77,6 +78,7 @@ static void on_frame(HDC hdc)
         my_dc = hdc;
         tex = 0;
         tex_seq = -1;
+        tex_pw = tex_ph = 0;
         if (!my_ctx) {
             sh->error = (LONG)GetLastError();
             if (game_ctx)
@@ -106,15 +108,32 @@ static void on_frame(HDC hdc)
         int ow = sh->ov_w, oh = sh->ov_h;
         MemoryBarrier();
         if (ow > 0 && oh > 0 && ow <= ST_MAXW && oh <= ST_MAXH) {
+            int pw = 1, ph = 1;
+            GLenum err;
+            while (pw < ow)
+                pw <<= 1;
+            while (ph < oh)
+                ph <<= 1;
             if (!tex)
                 glGenTextures(1, &tex);
             glBindTexture(GL_TEXTURE_2D, tex);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            if (pw != tex_pw || ph != tex_ph) { /* текстура 2^n×2^m, картинка — в её левом верхнем углу */
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, pw, ph, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, NULL);
+                tex_pw = pw;
+                tex_ph = ph;
+            }
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, ow, oh, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, ov_buf);
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, ow, oh, GL_BGRA_EXT, GL_UNSIGNED_BYTE, ov_buf);
+            tex_w = ow;
+            tex_h = oh;
+            err = glGetError();
+            if (err)
+                sh->error = 0x10000 + (LONG)err;
         }
         tex_seq = ov;
         sh->ov_ack = ov;
@@ -138,10 +157,14 @@ static void on_frame(HDC hdc)
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); /* картинка уже с premultiplied alpha */
         glColor4f(1, 1, 1, 1);
         glBegin(GL_QUADS);
-        glTexCoord2f(0, 0); glVertex2f(0, 0);
-        glTexCoord2f(1, 0); glVertex2f(1, 0);
-        glTexCoord2f(1, 1); glVertex2f(1, 1);
-        glTexCoord2f(0, 1); glVertex2f(0, 1);
+        {
+            float u = (float)tex_w / tex_pw, v = (float)tex_h / tex_ph;
+            float x = (float)tex_w / w, y = (float)tex_h / h; /* картинка в пикселях игры, от левого верхнего угла */
+            glTexCoord2f(0, 0); glVertex2f(0, 0);
+            glTexCoord2f(u, 0); glVertex2f(x, 0);
+            glTexCoord2f(u, v); glVertex2f(x, y);
+            glTexCoord2f(0, v); glVertex2f(0, y);
+        }
         glEnd();
         glDisable(GL_BLEND);
         glDisable(GL_TEXTURE_2D);

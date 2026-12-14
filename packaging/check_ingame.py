@@ -51,6 +51,7 @@ try:
     link.beat()
     link.show(ov.tobytes(), w, h)
     ok = False
+    last = ""
     t0 = time.time()
     while time.time() - t0 < 8:
         link.beat()
@@ -59,11 +60,14 @@ try:
         except queue.Empty:
             continue
         if ln.startswith("px "):
+            last = ln
             r, g, b = map(int, ln.split()[1:4])
             if r > 200 and b < 50:
                 ok = True
                 break
-    print(f"::notice::Перевод внутри игры виден: {ok}, кадров {link.get('frames')}, gl_ok {link.get('gl_ok')}")
+    print(f"::notice::Перевод внутри игры виден: {ok} ({last}), кадров {link.get('frames')}, "
+          f"gl_ok {link.get('gl_ok')}, ov_ack {link.get('ov_ack')}/{link.get('ov_seq')}, ov_on {link.get('ov_on')}, "
+          f"ошибка {link.get('error')}")
     assert ok, "перевод не нарисовался в кадре игры"
     link.hide()
 finally:
