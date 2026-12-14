@@ -195,13 +195,20 @@ class SettingsWindow(QWidget):
 
         g = QGroupBox("ИИ-переводчик")
         gl = QVBoxLayout(g)
-        self.ai_check = tip(QCheckBox("Уточнять перевод ИИ (TranslateGemma от Google)"),
-                            "Сначала появляется быстрый перевод, через секунду-другую его заменяет перевод ИИ:\n"
-                            "связнее, естественнее, лучше справляется со сложными фразами. Работает без интернета.\n"
-                            "На видеокарте — около секунды на абзац, на процессоре — 3–20 секунд.")
-        self.ai_check.setChecked(self.s.ai)
-        self.ai_check.toggled.connect(lambda on: self._set("ai", on))
-        gl.addWidget(self.ai_check)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Какой перевод показывать:"))
+        self.ai_check = tip(QComboBox(),
+                            "Быстрый — появляется сразу, но переводит дословнее.\n"
+                            "ИИ (TranslateGemma от Google) — связнее и естественнее, работает без интернета,\n"
+                            "но на 1–2 секунды дольше (на видеокарте; на процессоре — 3–20 секунд).\n"
+                            "«Сначала быстрый, потом ИИ» — быстрый перевод сразу, затем его заменяет перевод ИИ.\n"
+                            "«Только ИИ» — ждём перевод ИИ и показываем один раз, без подмены на глазах.")
+        self.ai_check.addItems(["Только быстрый", "Сначала быстрый, потом ИИ", "Только ИИ (дольше, но лучше)"])
+        self.ai_check.setCurrentIndex(self._ai_index())
+        self.ai_check.currentIndexChanged.connect(self._on_ai_mode)
+        row.addWidget(self.ai_check)
+        row.addStretch(1)
+        gl.addLayout(row)
         row = QHBoxLayout()
         row.addWidget(QLabel("ИИ работает на:"))
         self.ai_gpu = tip(QComboBox(), "Видеокарта — быстро, но занимает ≈3 ГБ видеопамяти (игре остаётся меньше).\n"
@@ -775,6 +782,17 @@ class SettingsWindow(QWidget):
         self.ai_check.setEnabled(ok)
         self.ai_gpu.setEnabled(ok)
 
+    def _ai_index(self) -> int:
+        return 0 if not self.s.ai else (1 if self.s.ai_show == "both" else 2)
+
+    def _on_ai_mode(self, i: int) -> None:
+        if self._loading:
+            return
+        self.s.ai = i > 0
+        if i > 0:
+            self.s.ai_show = "both" if i == 1 else "ai"
+        self.changed("ai", "ai_show")
+
     def on_cuda_state(self, state: str, text: str, progress: int = 0) -> None:
         """state: hidden (нет NVIDIA) / available / downloading / installed / error."""
         self.cuda_btn.setVisible(state in ("available", "error"))
@@ -833,7 +851,7 @@ class SettingsWindow(QWidget):
         (self.prof_games if self.s.profile == "games" else self.prof_reading).setChecked(True)
         self.ingame.setChecked(self.s.ingame)
         self.ingame_games.setText(", ".join(self.s.ingame_games))
-        self.ai_check.setChecked(self.s.ai)
+        self.ai_check.setCurrentIndex(self._ai_index())
         self.ai_gpu.setCurrentIndex(["auto", "on", "off"].index(self.s.ai_gpu))
         (self.area_region if self.s.area == "region" and self.s.region else self.area_screen).setChecked(True)
         i = self.monitor.findData(self.s.monitor)

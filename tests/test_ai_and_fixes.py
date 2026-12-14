@@ -274,3 +274,29 @@ def test_hold_key_setting():
     assert s.normalized().hk_hold == "CapsLock"  # только одна клавиша из списка
     for k in HOLD_KEYS:
         assert k == "" or _vk(k.upper()) is not None
+
+
+def test_worker_ai_only_shows_single_result():
+    llm = FakeLlm()
+    got = []
+    w = Worker(lambda: RefineEngine(llm), CaptureSpec(interval_ms=300),
+               on_result=lambda r, k: got.append((k, [b.translation for b in r.blocks])),
+               on_status=lambda c, t: None, make_grabber=FakeGrabber)
+    w.ai_only = True
+    w.start()
+    try:
+        w.translate_now()
+        assert wait(lambda: got)
+        time.sleep(0.3)
+        assert got == [("full", ["перевод ИИ"])]  # быстрый перевод не мелькает
+    finally:
+        w.stop()
+        w.join(3)
+
+
+def test_ai_show_setting():
+    from screen_translator import config
+    s = config.Settings()
+    assert s.ai_show == "ai"
+    s.ai_show = "nonsense"
+    assert s.normalized().ai_show == "ai"

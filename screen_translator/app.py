@@ -302,6 +302,7 @@ def run_gui(args) -> int:
                                  before_capture=self._before_capture, after_capture=self._after_capture,
                                  own_windows=lambda: list(self._own_rects),
                                  make_llm=make_llm(s))
+            self.worker.ai_only = s.ai_show == "ai"
             self.worker.start()
             if self.running and s.mode == "auto":
                 self.worker.set_auto(True)
@@ -603,6 +604,8 @@ def run_gui(args) -> int:
                 self.reload_glossaries()
             if "ingame" in keys and not s.ingame and self.link is not None:
                 self._set_link(None)
+            if "ai_show" in keys and self.worker:
+                self.worker.ai_only = s.ai_show == "ai"
             if keys & {"gpu", "cpu_threads", "ai", "ai_gpu"}:
                 self.start_worker()
             if "profile" in keys:

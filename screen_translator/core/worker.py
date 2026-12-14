@@ -58,6 +58,7 @@ class Worker(threading.Thread):
         self._saved_at = time.monotonic()
         self._llm_saved_at = time.monotonic()
         self.busy = False
+        self.ai_only = False          # ИИ включён: ждать его перевод и показать один раз (без быстрого)
 
     # --- команды из интерфейса ---
     def translate_now(self) -> None:
@@ -144,20 +145,22 @@ class Worker(threading.Thread):
                 pass
             llm.server.stop()
 
-    def _refine(self, res: Result, grabber) -> None:
-        """Заменить быстрый перевод переводом ИИ — абзац за абзацем, пока картинка на экране та же."""
+    def _refine(self, res: Result, grabber, quiet: bool = False) -> Result | None:
+        """Заменить быстрый перевод переводом ИИ — абзац за абзацем, пока картинка на экране та же.
+        quiet — ничего не показывать по ходу, вернуть готовый результат (None — прервано: экран
+        сменился или пришла команда). При ошибке ИИ возвращает то, что успели (остальное — быстрый перевод)."""
         llm = getattr(self.engine, "llm", None)
         if llm is None or not res.pending:
-            return
+            return res
         blocks = list(res.blocks)
         checked = time.monotonic()
         for i in res.pending:
             if not self._running or not self._q.empty() or self.engine.llm is not llm:
-                return
+                return None
             if self.auto and time.monotonic() - checked > self.spec.interval_ms / 1000:
                 checked = time.monotonic()
                 if changed(self._last_thumb, thumbnail(self._grab(grabber).bgr)):
-                    return  # экран сменился — сначала новый кадр
+                    return None  # экран сменился — сначала новый кадр
             b = blocks[i]
             try:
                 t = llm.translate(b.text)
@@ -167,14 +170,16 @@ class Worker(threading.Thread):
                     self.engine.llm = None
                     llm.server.stop()
                     self.on_status("warning", f"ИИ-переводчик остановился, перевожу быстрым переводчиком ({e})")
-                return
+                return Result(list(blocks), res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [])
             if t and t != b.translation:
                 nb = copy.copy(b)
                 nb.translation = t
                 blocks[i] = nb
-                res = Result(list(blocks), res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [])
-                self._last_result = res
-                self.on_result(res, "refine")
+                if not quiet:
+                    res = Result(list(blocks), res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [])
+                    self._last_result = res
+                    self.on_result(res, "refine")
+        return Result(list(blocks), res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [])
 
     def _loop(self, grabber) -> None:
         next_tick = time.monotonic()
@@ -278,9 +283,19 @@ class Worker(threading.Thread):
             self._saved_at = time.monotonic()
             self.engine.translator.save_cache()
         log.debug("кадр: OCR %d мс, перевод %d мс, абзацев %d", res.ocr_ms, res.mt_ms, len(res.blocks))
-        self.on_result(res, "full")
+        if res.pending and self.ai_only and getattr(self.engine, "llm", None) is not None:
+            # Только ИИ: быстрый перевод не показываем, ждём перевод ИИ для всех абзацев.
+            done = self._refine(res, grabber, quiet=True)
+            if done is None:
+                self._last_thumb = None  # прервали — переведём этот экран заново на следующем шаге
+                return 0
+            self._last_result = done
+            self.on_result(done, "full")
+        else:
+            self.on_result(res, "full")
+            if res.pending:
+                self._refine(res, grabber)
         if res.pending:
-            self._refine(res, grabber)
             if getattr(self.engine, "llm", None) is not None and time.monotonic() - self._llm_saved_at > 120:
                 self._llm_saved_at = time.monotonic()
                 self.engine.llm.save_cache()

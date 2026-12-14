@@ -67,6 +67,7 @@ class Settings:
     cpu_threads: int = 0               # 0 — подобрать самому (половина ядер, чтобы игре хватило)
     min_confidence: float = 0.6        # строки, в которых распознавание не уверено, не переводим
     ai: bool = False                   # уточнять перевод ИИ (TranslateGemma), если модель скачана
+    ai_show: str = "ai"                # ai — показывать только перевод ИИ; both — сначала быстрый, потом ИИ
     ai_gpu: str = "auto"               # где работает ИИ: auto / on (видеокарта) / off (процессор)
     ingame: bool = True                # показывать перевод внутри игры (полноэкранный режим) для игр из списка
     ingame_games: list[str] = field(default_factory=lambda: ["BattleBrothers.exe"])
@@ -95,6 +96,7 @@ class Settings:
         self.gpu = pick(self.gpu, GPU_CHOICES, d.gpu)
         self.ai_gpu = pick(self.ai_gpu, GPU_CHOICES, d.ai_gpu)
         self.ai = bool(self.ai)
+        self.ai_show = pick(self.ai_show, ("ai", "both"), d.ai_show)
         self.profile = pick(self.profile, PROFILES, d.profile)
         if not isinstance(self.profiles, dict):
             self.profiles = {}
