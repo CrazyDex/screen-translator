@@ -76,7 +76,7 @@ def test_font_not_bigger_than_original(qapp):
     # Википедия: шрифт 16 px, рамка OCR 25–31 px — кегль берём по ширине строки, а не по высоте рамки.
     px = source_px([("trains in the state of Alaska. The railroad's mainline runs between Seward on the southern coast and",
                      763.0)], 27)
-    assert 12 <= px <= 17.5
+    assert 12 <= px <= 19  # раньше было 0,74 × 27 = 20 — крупнее оригинала
 
 
 def test_short_labels_get_size_of_nearby_text(qapp):

@@ -79,7 +79,16 @@ jobs:
         env:
           ST_MODEL_DIR: ${{ github.workspace }}/models/opus-mt-tc-big-en-ru
           QT_QPA_PLATFORM: offscreen
-        run: python -m pytest -q tests 2>&1 | tee pytest.log; test ${PIPESTATUS[0]} -eq 0 || { echo "::error::$(grep -E '^(FAILED|ERROR)' pytest.log | head -5 | tr '\n' ' ')"; exit 1; }
+        shell: bash
+        run: |
+          set +e
+          python -m pytest -q -rfE tests > pytest.log 2>&1
+          code=$?
+          cat pytest.log
+          if [ $code -ne 0 ]; then
+            grep -E '^(FAILED|ERROR)|^E  ' pytest.log | head -12 | while IFS= read -r l; do echo "::error::$l"; done
+            exit 1
+          fi
 
       - uses: ilammy/msvc-dev-cmd@v1
         with:
