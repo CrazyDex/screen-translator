@@ -59,6 +59,9 @@ class Worker(threading.Thread):
         self._llm_saved_at = time.monotonic()
         self.busy = False
         self.ai_only = False          # ИИ включён: ждать его перевод и показать один раз (без быстрого)
+        self.ai_wait_s = 4.0          # …но не дольше: потом показываем, что есть, и уточняем дальше на глазах
+        self._llm_errors = 0          # ошибок ИИ подряд
+        self._llm_restarts = 0        # перезапусков ИИ за сеанс
 
     # --- команды из интерфейса ---
     def translate_now(self) -> None:
@@ -153,7 +156,8 @@ class Worker(threading.Thread):
         if llm is None or not res.pending:
             return res
         blocks = list(res.blocks)
-        checked = time.monotonic()
+        checked = started = time.monotonic()
+        shown_early = False
         for i in res.pending:
             if not self._running or not self._q.empty() or self.engine.llm is not llm:
                 return None
@@ -164,12 +168,12 @@ class Worker(threading.Thread):
             b = blocks[i]
             try:
                 t = llm.translate(b.text)
+                self._llm_errors = 0
             except Exception as e:
                 log.error("ИИ-переводчик ответил ошибкой:\n%s", traceback.format_exc())
-                if not llm.server.alive():
-                    self.engine.llm = None
-                    llm.server.stop()
-                    self.on_status("warning", f"ИИ-переводчик остановился, перевожу быстрым переводчиком ({e})")
+                self._llm_errors += 1
+                if not llm.server.alive() or self._llm_errors >= 2:
+                    self._restart_llm(llm, e)
                 return Result(list(blocks), res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [])
             if t and t != b.translation:
                 nb = copy.copy(b)
@@ -179,7 +183,35 @@ class Worker(threading.Thread):
                     res = Result(list(blocks), res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [])
                     self._last_result = res
                     self.on_result(res, "refine")
-        return Result(list(blocks), res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [])
+            if quiet and time.monotonic() - started > self.ai_wait_s:
+                # ИИ медленный (процессор, длинный текст): не держим экран пустым — показываем то,
+                # что есть, а остальные абзацы уточняем на глазах.
+                quiet = False
+                part = Result(list(blocks), res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [])
+                self._last_result = part
+                self.on_result(part, "full")
+                shown_early = True
+        final = Result(list(blocks), res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [])
+        if shown_early:
+            final.shown = True  # уже показан по частям — второй раз целиком не нужен
+        return final
+
+    def _restart_llm(self, llm, err) -> None:
+        """ИИ-переводчик упал или завис: остановить и запустить заново (не больше 3 раз за сеанс)."""
+        self.engine.llm = None
+        try:
+            llm.save_cache()
+        except Exception:
+            pass
+        llm.server.stop()
+        self._llm_errors = 0
+        if self._llm_restarts < 3 and self.make_llm and self._running:
+            self._llm_restarts += 1
+            log.warning("Перезапускаю ИИ-переводчик (%d-й раз): %s", self._llm_restarts, err)
+            self.on_status("warning", "ИИ-переводчик сбился — перезапускаю, пока перевожу быстрым переводчиком")
+            threading.Thread(target=self._start_llm, name="llm-restart", daemon=True).start()
+        else:
+            self.on_status("warning", f"ИИ-переводчик остановился, перевожу быстрым переводчиком ({err})")
 
     def _loop(self, grabber) -> None:
         next_tick = time.monotonic()
@@ -290,7 +322,8 @@ class Worker(threading.Thread):
                 self._last_thumb = None  # прервали — переведём этот экран заново на следующем шаге
                 return 0
             self._last_result = done
-            self.on_result(done, "full")
+            if not done.shown:
+                self.on_result(done, "full")
         else:
             self.on_result(res, "full")
             if res.pending:

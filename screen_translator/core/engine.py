@@ -26,6 +26,7 @@ class Result:
     mt_ms: int = 0
     stats: dict = field(default_factory=dict)
     pending: list[int] = field(default_factory=list)  # абзацы, которые ещё ждут перевода ИИ
+    shown: bool = False                    # уже показан (по частям, пока ждали ИИ)
 
 
 class Engine:

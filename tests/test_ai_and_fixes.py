@@ -300,3 +300,63 @@ def test_ai_show_setting():
     assert s.ai_show == "ai"
     s.ai_show = "nonsense"
     assert s.normalized().ai_show == "ai"
+
+
+def test_worker_restarts_crashed_llm():
+    class Broken(FakeLlm):
+        def translate(self, text):
+            self.server.dead = True
+            raise OSError("сервер упал")
+
+    broken, good = Broken(), FakeLlm()
+    broken.server.alive = lambda: not getattr(broken.server, "dead", False)
+    eng = RefineEngine(None)
+    made = []
+
+    def make_llm(e):
+        made.append(1)
+        return broken if len(made) == 1 else good
+
+    statuses, got = [], []
+    w = Worker(lambda: eng, CaptureSpec(interval_ms=300),
+               on_result=lambda r, k: got.append((k, [b.translation for b in r.blocks])),
+               on_status=lambda c, t: statuses.append(t), make_grabber=FakeGrabber, make_llm=make_llm)
+    w.ai_only = True
+    w.start()
+    try:
+        assert wait(lambda: eng.llm is broken)
+        w.translate_now()
+        assert wait(lambda: eng.llm is good)          # запустился заново
+        assert any("перезапускаю" in t for t in statuses)
+        assert ("full", ["быстрый перевод"]) in got   # пока ИИ сбился — показали быстрый перевод
+    finally:
+        w.stop()
+        w.join(3)
+
+
+def test_ai_only_shows_partial_result_when_llm_is_slow():
+    class TwoBlocks(RefineEngine):
+        def process(self, frame, min_score=0.6):
+            bs = [Block([Line(f"Paragraph number {i} is here.", (10, 10 + 40 * i, 200, 30 + 40 * i))], f"быстрый {i}")
+                  for i in range(2)]
+            return Result(bs, frame.monitor, (0, 0, 300, 200), 1, 1, {}, [0, 1])
+
+    class Slow(FakeLlm):
+        def translate(self, text):
+            time.sleep(0.3)
+            return "ИИ " + next(c for c in text if c.isdigit())
+
+    got = []
+    w = Worker(lambda: TwoBlocks(Slow()), CaptureSpec(interval_ms=300),
+               on_result=lambda r, k: got.append((k, [b.translation for b in r.blocks])),
+               on_status=lambda c, t: None, make_grabber=FakeGrabber)
+    w.ai_only, w.ai_wait_s = True, 0.1
+    w.start()
+    try:
+        w.translate_now()
+        assert wait(lambda: any(k == "refine" for k, _ in got))
+        assert got[0] == ("full", ["ИИ 0", "быстрый 1"])   # ждать весь ИИ не стали
+        assert got[-1] == ("refine", ["ИИ 0", "ИИ 1"])
+    finally:
+        w.stop()
+        w.join(3)

@@ -25,6 +25,9 @@ log = logging.getLogger("screen_translator")
 
 
 # ---------------------------------------------------------------- журнал
+_crash_file = None
+
+
 def setup_logging(verbose: bool = False) -> None:
     root = logging.getLogger()
     root.setLevel(logging.DEBUG if verbose else logging.INFO)
@@ -39,6 +42,17 @@ def setup_logging(verbose: bool = False) -> None:
         sh = logging.StreamHandler(sys.stderr)
         sh.setFormatter(fmt)
         root.addHandler(sh)
+
+    # Падение внутри библиотек (распознавание, видеокарта, перехват клавиатуры) Python не ловит —
+    # faulthandler пишет, где это случилось, в crash.log рядом с журналом.
+    global _crash_file
+    try:
+        import faulthandler
+        paths.data_dir().mkdir(parents=True, exist_ok=True)
+        _crash_file = open(paths.data_dir() / "crash.log", "a", encoding="utf-8")
+        faulthandler.enable(_crash_file, all_threads=True)
+    except Exception:
+        pass
 
     def hook(t, v, tb):
         log.critical("Необработанная ошибка:\n%s", "".join(traceback.format_exception(t, v, tb)))
@@ -321,6 +335,16 @@ def run_gui(args) -> int:
             self._own_rects = rects
 
         def _ingame_tick(self) -> None:
+            try:
+                self._ingame_step()
+            except Exception:  # игра закрылась посреди шага и т. п. — не роняем таймер
+                log.exception("связь с игрой")
+                try:
+                    self._set_link(None)
+                except Exception:
+                    pass
+
+        def _ingame_step(self) -> None:
             """Раз в секунду: подключиться к игре из списка, держать «пульс», заметить, что игра закрылась."""
             from screen_translator import ingame
             link = self.link
@@ -1034,6 +1058,21 @@ def run_gui(args) -> int:
         if c:
             c.readyRead.connect(lambda: (c.readAll(), ctl.show_window()))
     server.newConnection.connect(on_conn)
+
+    # Метка «программа работает»: если при запуске она уже есть, прошлый раз программа не закрылась
+    # сама (вылет или зависание) — говорим, где искать журнал.
+    marker = paths.data_dir() / "running.flag"
+    if not args.smoke:
+        if marker.exists():
+            log.warning("Прошлый запуск завершился аварийно (нет чистого выхода)")
+            QTimer.singleShot(3000, lambda: ctl.notify(
+                "В прошлый раз программа закрылась с ошибкой. Если это повторяется — пришлите файлы из папки журнала "
+                "(«Настройки» → «Программа» → «Открыть журнал»).", info=True))
+        try:
+            marker.write_text(str(os.getpid()), "utf-8")
+        except OSError:
+            pass
+        app.aboutToQuit.connect(lambda: marker.unlink(missing_ok=True))
 
     first_run = not ctl.settings.first_run_done
     if not args.minimized or first_run:

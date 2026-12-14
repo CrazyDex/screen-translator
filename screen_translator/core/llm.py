@@ -346,7 +346,10 @@ class LlmServer:
         self.stop()
         raise LlmError("ИИ-переводчик слишком долго загружался")
 
-    def complete(self, prompt: str, n_predict: int, timeout: float = 120) -> str:
+    def complete(self, prompt: str, n_predict: int, timeout: float | None = None) -> str:
+        # Зависший ИИ не должен держать перевод минутами: на видеокарте абзац — секунды.
+        if timeout is None:
+            timeout = 30 if self.device == "gpu" else 90
         body = json.dumps({"prompt": prompt, "n_predict": n_predict, "temperature": 0, "top_k": 1,
                            "stop": ["<end_of_turn>"], "cache_prompt": True}).encode()
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}/completion", data=body,
@@ -427,9 +430,13 @@ class LlmTranslator:
         if not (self.cache_file and self._dirty):
             return
         items = list(self.cache.items())[-limit:]
-        tmp = self.cache_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(dict(items), ensure_ascii=False), "utf-8")
-        os.replace(tmp, self.cache_file)
+        try:
+            tmp = self.cache_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(dict(items), ensure_ascii=False), "utf-8")
+            os.replace(tmp, self.cache_file)
+        except OSError as e:  # диск полон, файл занят антивирусом — не повод останавливать перевод
+            log.warning("Кэш ИИ-переводов не сохранился: %s", e)
+            return
         self._dirty = False
 
 

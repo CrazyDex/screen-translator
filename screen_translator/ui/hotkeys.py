@@ -122,6 +122,9 @@ class HotkeyManager:
         user32.CallNextHookEx.restype = LRESULT
         user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
         user32.SetWindowsHookExW.restype = wintypes.HHOOK
+        user32.UnhookWindowsHookEx.argtypes = [wintypes.HHOOK]
+        user32.SetTimer.argtypes = [wintypes.HWND, ctypes.c_size_t, wintypes.UINT, ctypes.c_void_p]
+        user32.SetTimer.restype = ctypes.c_size_t
         user32.GetAsyncKeyState.restype = ctypes.c_short
         kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
@@ -216,11 +219,21 @@ class HotkeyManager:
                 self.on_error("Эти горячие клавиши не работают: " + ", ".join(bad) + ". Выберите другие в настройках.")
 
         register()
+        # Windows молча снимает перехват, если он хоть раз ответил дольше ~1 с (компьютер под нагрузкой).
+        # Поэтому раз в 2 минуты ставим его заново — иначе горячие клавиши «отваливаются» посреди игры.
+        if hook:
+            user32.SetTimer(None, 0, 120_000, None)
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             if msg.message == WM_HOTKEY and msg.wParam in ids:
                 self._fire(ids[msg.wParam])
             elif msg.message == WM_APP + 1:
                 register()
+            elif msg.message == 0x0113 and hook:  # WM_TIMER
+                new = user32.SetWindowsHookExW(13, self._proc, kernel32.GetModuleHandleW(None), 0)
+                if new:
+                    user32.UnhookWindowsHookEx(hook)
+                    hook = new
+                    down.clear()
         for i in ids:
             user32.UnregisterHotKey(None, i)
         if hook:
