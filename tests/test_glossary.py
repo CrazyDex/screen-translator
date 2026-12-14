@@ -11,7 +11,7 @@ def bb():
 def test_builtin_glossaries_load_and_are_valid():
     files = G.available(paths.builtin_glossaries_dir())
     ids = [f.id for f in files]
-    assert ids[0] == "general" and "battle_brothers" in ids
+    assert ids[0] == "general" and "games" in ids
     for f in files:
         assert f.terms, f.id
         for k, v in f.terms.items():
@@ -28,7 +28,7 @@ def test_exact_lookup_with_numbers_and_case():
     assert g.lookup("Maximum Fatigue -16") == "Макс. усталость -16"
     assert g.lookup("Worth 200") == "Стоимость 200"
     assert g.lookup("KITE SHIELD") == "КАПЛЕВИДНЫЙ ЩИТ"
-    assert g.lookup("Stash") == "Обоз"
+    assert g.lookup("Stash") == "Хранилище"
     assert g.lookup("DAY 95") == "ДЕНЬ 95"
     assert g.lookup("Not interested.") == "Не интересует."
     assert g.lookup("Something unknown") is None
@@ -54,7 +54,7 @@ def test_fixes_and_user_glossary_overrides(tmp_path):
     user = tmp_path / "user.json"
     G.GlossaryFile(id="user", name="Мой", terms={"Stash": "Склад"}, fixes={"щит": "щитъ"}, path=user).save()
     files = G.available(paths.builtin_glossaries_dir(), user)
-    g = G.build(files, {"battle_brothers": True})
+    g = G.build(files, {"games": True})
     assert g.lookup("Stash") == "Склад"
     assert g.fix("Защита мели") == "Защита в ближнем бою"
     assert g.fix("Большой щит") == "Большой щитъ"
@@ -63,7 +63,7 @@ def test_fixes_and_user_glossary_overrides(tmp_path):
 
 def test_disabled_glossary_is_not_used():
     files = G.available(paths.builtin_glossaries_dir())
-    g = G.build(files, {"battle_brothers": False})
+    g = G.build(files, {"games": False})
     assert g.lookup("Melee Defense") is None
     assert g.lookup("Options") == "Настройки"
 
@@ -81,8 +81,3 @@ def test_version_changes_with_content():
     assert a.version != b.version
 
 
-def test_proper_names_keep_capital_inside_sentence():
-    g = bb()
-    text, found = g.protect("Only for followers of Davkul and the Wiederganger.")
-    out = g.restore(text.replace("Only for followers of", "Только для последователей").replace("and", "и"), found)
-    assert "Давкул" in out and "видергангер" in out

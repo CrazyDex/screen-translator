@@ -23,12 +23,12 @@ PROFILE_NAMES = {"games": "Игры", "reading": "Сайты и программ
 PROFILE_KEYS = ("mode", "interval_ms", "display", "ai", "glossaries", "area", "region", "manual_hide_s",
                 "min_confidence")
 PROFILE_PRESETS = {
-    # Игры: быстро, сам следит за экраном, словарь игры включён.
+    # Игры: быстро, сам следит за экраном, игровой словарь включён.
     "games": {"mode": "auto", "interval_ms": 700, "display": "over", "ai": False,
-              "glossaries": {"general": True, "battle_brothers": True}, "area": "screen", "manual_hide_s": 0},
+              "glossaries": {"general": True, "games": True}, "area": "screen", "manual_hide_s": 0},
     # Сайты и программы: по горячей клавише, перевод ИИ (медленнее, но лучше), без игровых словарей.
     "reading": {"mode": "manual", "interval_ms": 1500, "display": "over", "ai": True,
-                "glossaries": {"general": True, "battle_brothers": False}, "area": "screen", "manual_hide_s": 0},
+                "glossaries": {"general": True, "games": False}, "area": "screen", "manual_hide_s": 0},
 }
 
 
@@ -62,7 +62,7 @@ class Settings:
     hk_hold: str = "CapsLock"          # перевод, пока клавиша зажата (одна клавиша; "" — выключено)
 
     # Перевод и словари
-    glossaries: dict[str, bool] = field(default_factory=lambda: {"general": True, "battle_brothers": True})
+    glossaries: dict[str, bool] = field(default_factory=lambda: {"general": True, "games": True})
     gpu: str = "auto"                  # видеокарта для распознавания и перевода: auto / on / off
     cpu_threads: int = 0               # 0 — подобрать самому (половина ядер, чтобы игре хватило)
     min_confidence: float = 0.6        # строки, в которых распознавание не уверено, не переводим

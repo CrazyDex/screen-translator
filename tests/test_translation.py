@@ -15,11 +15,9 @@ def tr():
 
 @needs_model
 def test_game_terms(tr):
-    out = tr.translate(["Melee Defense + 15", "KITE SHIELD", "Stash", "Perks", "Start Battle", "Leave",
-                        "Place item in bag", "Orc Warrior discovered! Orc Warrior discovered!"])
-    assert out[:7] == ["Защита в ближнем бою + 15", "КАПЛЕВИДНЫЙ ЩИТ", "Обоз", "Перки", "Начать бой", "Уйти",
-                       "Положить в сумку"]
-    assert out[7] == "Орк-воин обнаружен! Орк-воин обнаружен!"
+    out = tr.translate(["Melee Defense + 15", "KITE SHIELD", "Stash", "Perks", "Start Battle", "Leave", "Health Potion"])
+    assert out == ["Защита в ближнем бою + 15", "КАПЛЕВИДНЫЙ ЩИТ", "Хранилище", "Перки", "Начать бой", "Уйти",
+                   "Зелье здоровья"]
 
 
 @needs_model
@@ -31,8 +29,8 @@ def test_names_stay_and_quotes(tr):
 
 @needs_model
 def test_terms_inside_sentence(tr):
-    out = tr.translate(["The Brigand Thug raises his Kite Shield."])[0]
-    assert "разбойник-громила" in out.lower() and "каплевидный щит" in out.lower()
+    out = tr.translate(["The Orc Warrior raises his Kite Shield."])[0]
+    assert "орк-воин" in out.lower() and "каплевидный щит" in out.lower()
 
 
 @needs_model

@@ -45,7 +45,7 @@ def test_profiles_remember_own_values():
     s.interval_ms = 1000
     config.switch_profile(s, "reading")
     assert s.profile == "reading" and s.mode == "manual" and s.ai
-    assert s.glossaries["battle_brothers"] is False
+    assert s.glossaries["games"] is False
     s.display = "subs"
     config.switch_profile(s, "games")
     assert s.mode == "auto" and s.interval_ms == 1000 and not s.ai and s.display == "over"

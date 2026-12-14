@@ -174,7 +174,7 @@ class SettingsWindow(QWidget):
         gl = QVBoxLayout(g)
         row = QHBoxLayout()
         self.prof_games = tip(QRadioButton("Игры"),
-                              "Быстро: программа сама следит за экраном, словарь игры включён.\n"
+                              "Быстро: программа сама следит за экраном, игровой словарь включён.\n"
                               "Для мощного компьютера с видеокартой.")
         self.prof_reading = tip(QRadioButton("Сайты и программы"),
                                 "Перевод по горячей клавише и ИИ-переводчик: медленнее, но качественнее.\n"
@@ -545,7 +545,7 @@ class SettingsWindow(QWidget):
         g = QGroupBox("Словари терминов")
         gl = QVBoxLayout(g)
         gl.addWidget(muted("Словарь подставляет правильный перевод игровых терминов, кнопок и названий "
-                           "(Melee Defense → «Защита в ближнем бою»). Выключите словарь игры, в которую не играете."))
+                           "(Melee Defense → «Защита в ближнем бою»). Свои слова для конкретной игры добавьте в личный словарь."))
         self.gl_checks = {}
         for f in self.ctl.glossary_files:
             if f.id == "user":

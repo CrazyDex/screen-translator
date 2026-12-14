@@ -92,8 +92,8 @@ def test_settings_window_builds(qapp, monkeypatch):
     assert ctl.settings.mode == "manual" and {"mode"} in ctl.applied
     w.disp_subs.setChecked(True)
     assert ctl.settings.display == "subs"
-    w.gl_checks["battle_brothers"].setChecked(False)
-    assert ctl.settings.glossaries["battle_brothers"] is False
+    w.gl_checks["games"].setChecked(False)
+    assert ctl.settings.glossaries["games"] is False
     ctl.status_changed.emit("error", "Ошибка")
     assert "Ошибка" in w.status.text()
     ctl.settings = config.Settings()
