@@ -40,7 +40,10 @@ MODEL_SIZE = 2489909760
 PROMPT = ("You are a professional English (en) to Russian (ru) translator. Your goal is to accurately convey the "
           "meaning and nuances of the original English text while adhering to Russian grammar, vocabulary, and "
           "cultural sensitivities.\n{hints}Produce only the Russian translation, without any additional "
-          "explanations or commentary. Please translate the following English text into Russian:\n\n\n{text}")
+          "explanations or commentary.{short}Please translate the following English text into Russian:\n\n\n{text}")
+# Короткая надпись (пункт меню, ячейка таблицы, кнопка): перевод должен уместиться на её месте.
+SHORT_NOTE = (" This is a short label from a user interface, menu or table, not a sentence: translate it as a "
+              "label just as short, without adding words or a final period. ")
 
 
 class LlmError(Exception):
@@ -391,6 +394,8 @@ class LlmTranslator:
 
     def _key(self, text: str) -> str:
         v = getattr(self.glossary, "version", "") if self.glossary else ""
+        if is_label(text):  # подсказка «коротко» появилась в 1.3.2 — старые длинные ответы не берём
+            v = f"L|{v}"
         return f"{v}|{text}"
 
     def cached(self, text: str) -> str | None:
@@ -403,7 +408,7 @@ class LlmTranslator:
             if pairs:
                 hints = "Use these Russian translations of terms:\n" + "".join(
                     f"- {en} = {_hint_case(ru, self.glossary, en)}\n" for en, ru in pairs)
-        body = PROMPT.format(hints=hints, text=text)
+        body = PROMPT.format(hints=hints, text=text, short=SHORT_NOTE if is_label(text) else " ")
         return f"<start_of_turn>user\n{body}<end_of_turn>\n<start_of_turn>model\n"
 
     def translate(self, text: str) -> str | None:
@@ -417,6 +422,8 @@ class LlmTranslator:
                 return hit
         out = self.server.complete(self.prompt(text), n_predict=min(1024, len(text) // 2 + 64)).strip()
         out = _clean(out)
+        if is_label(text) and out.endswith(".") and not out.endswith(".."):
+            out = out[:-1].rstrip()
         if not _plausible(text, out):
             log.debug("ИИ-перевод отброшен: %r → %r", text, out)
             return None
@@ -459,8 +466,18 @@ def _clean(s: str) -> str:
 _CYR = re.compile(r"[А-Яа-яЁё]")
 
 
+def is_label(text: str) -> bool:
+    """Короткая надпись без точки в конце: «Freight and passenger railroad», «Save game»."""
+    t = text.strip()
+    return 0 < len(t) <= 48 and len(t.split()) <= 6 and t[-1:] not in ".!?:;"
+
+
 def _plausible(src: str, out: str) -> bool:
     if not out or not _CYR.search(out):
         return False
+    if is_label(src):
+        # Надпись в меню или таблице: длинное «объяснение» вместо перевода не влезет на место оригинала —
+        # тогда лучше оставить быстрый перевод.
+        return len(out) <= 1.7 * len(src) + 10
     # Модель не должна «болтать»: перевод не длиннее оригинала в 2,5 раза (+запас для коротких надписей).
     return len(out) <= 2.5 * len(src) + 40

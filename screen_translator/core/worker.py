@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from screen_translator.core.capture import changed, looks_black, thumbnail
-from screen_translator.core.engine import Engine, Result, stale_blocks
+from screen_translator.core.engine import Engine, Result, shift_blocks, small_gray, stale_blocks
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +53,7 @@ class Worker(threading.Thread):
         self._running = True
         self._last_thumb = None       # миниатюра последнего переведённого кадра
         self._last_result: Result | None = None
+        self._last_gray = None        # серый полукадр, которому соответствуют рамки _last_result (для прокрутки)
         self._last_area = None
         self._black_warned = False
         self._saved_at = time.monotonic()
@@ -289,8 +290,26 @@ class Worker(threading.Thread):
         if not force:
             if area == self._last_area and not changed(self._last_thumb, thumb):
                 return 0
-            # Экран меняется: сразу убираем плашки, под которыми текст исчез или сменился.
+            # Прокрутка страницы или сдвиг камеры: сразу двигаем готовый перевод вместе с текстом.
+            moved = False
             if self._last_result and self._last_result.blocks and area == self._last_area \
+                    and self._last_gray is not None:
+                gray = small_gray(frame.bgr)
+                try:
+                    sh = shift_blocks(self._last_result.blocks, area, self._last_gray, gray)
+                except Exception as e:  # сдвиг — только ускорение, ошибка не мешает переводу
+                    log.debug("поиск сдвига: %s", e)
+                    sh = None
+                if sh is not None:
+                    blocks, (dx, dy) = sh
+                    log.debug("сдвиг картинки %.0f, %.0f: передвинуто %d из %d", dx, dy, len(blocks),
+                              len(self._last_result.blocks))
+                    self._last_result = Result(blocks, self._last_result.monitor, self._last_result.area)
+                    self._last_gray = gray
+                    self.on_result(self._last_result, "partial")
+                    moved = True
+            # Экран меняется: сразу убираем плашки, под которыми текст исчез или сменился.
+            if not moved and self._last_result and self._last_result.blocks and area == self._last_area \
                     and self._last_thumb is not None:
                 gone = set(stale_blocks(self._last_result.blocks, area, self._last_thumb, thumb))
                 if gone:
@@ -311,6 +330,7 @@ class Worker(threading.Thread):
         finally:
             self.busy = False
         self._last_thumb, self._last_area, self._last_result = thumb, area, res
+        self._last_gray = small_gray(frame.bgr)
         if time.monotonic() - self._saved_at > 300:  # память переводов — на диск раз в 5 минут
             self._saved_at = time.monotonic()
             self.engine.translator.save_cache()

@@ -101,3 +101,34 @@ def test_bad_word_boxes_do_not_split_line():
     ln = Line("Sport Business Technology Health", (482, 89, 1740, 114))
     words = [W("Sport", 482, 500), W("Business", 536, 560), W("Technology", 605, 640), W("Health", 697, 720)]
     assert split_wide_gaps(ln, words) == [ln]
+
+
+def test_long_translation_of_label_wraps_in_its_column(qapp):
+    from PySide6.QtCore import QRectF
+
+    from screen_translator.ui.overlay import fit_block
+    # Карточка Википедии у края узкого окна браузера: «Freight and passenger railroad».
+    window = QRectF(0, 0, 900, 900)
+    plan = fit_block("Железнодорожная линия, используемая для перевозки грузов и пассажиров.",
+                     QRectF(640, 400, 210, 22), 22, 1.0, window, True, px=14)
+    assert plan.rect.left() >= 600 and plan.rect.right() <= 900  # не вылезли за окно
+    assert plan.rect.width() <= 210 * 1.3 + 1
+    assert plan.wrap and plan.rect.height() > 22
+
+
+def test_plate_does_not_cover_other_windows(qapp):
+    from PySide6.QtCore import QRectF
+
+    from screen_translator.ui.overlay import Overlay
+    ov = Overlay()
+    ov._origin, ov._dpr = (0, 0), 1.0
+    ov.resize(1600, 900)
+    ov.windows = [(1000, 100, 1500, 600), (0, 0, 1600, 900)]  # сверху — другое окно, под ним браузер
+    ov.own_rects = [(200, 500, 600, 800)]                     # настройки переводчика
+    area, clip = ov._window_of(QRectF(700, 300, 200, 20), QRectF(0, 0, 1600, 900))
+    assert area == QRectF(0, 0, 1600, 900)
+    assert not clip.contains(QRectF(1100, 300, 10, 10).toAlignedRect().center())
+    assert not clip.contains(QRectF(300, 600, 10, 10).toAlignedRect().center())
+    assert clip.contains(QRectF(800, 305, 10, 10).toAlignedRect().center())
+    area, _ = ov._window_of(QRectF(1100, 200, 100, 20), QRectF(0, 0, 1600, 900))
+    assert area == QRectF(1000, 100, 500, 500)  # текст в верхнем окне — раскладываем в его рамке

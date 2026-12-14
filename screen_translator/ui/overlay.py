@@ -13,7 +13,7 @@ import logging
 import sys
 
 from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QTextOption
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QRegion, QTextOption
 from PySide6.QtWidgets import QWidget
 
 from screen_translator.core.capture import Monitor
@@ -68,6 +68,10 @@ class Overlay(QWidget):
         self.display = "over"
         self.font_scale = 1.0
         self.plate_opacity = 1.0
+        # Окна на экране (физические пиксели): чужие сверху вниз и окна самой программы. Перевод не вылезает
+        # за окно, в котором стоит его текст, и не закрывает другие окна и настройки переводчика.
+        self.windows: list[tuple[int, int, int, int]] = []
+        self.own_rects: list[tuple[int, int, int, int]] = []
         self.subs_position = "bottom"
         self.subs_font_size = 24
         self.subs_max_lines = 10
@@ -256,7 +260,8 @@ class Overlay(QWidget):
         plans = []
         for i, (b, rect, px) in enumerate(zip(blocks, rects, sizes)):
             line_h = b.line_h / self._dpr
-            plan = fit_block(b.translation, rect, line_h, self.font_scale, bounds,
+            area, clip = self._window_of(rect, bounds)
+            plan = fit_block(b.translation, rect, line_h, self.font_scale, area,
                              single=len(b.lines) == 1, px=px, right=right_neighbour(rects, i))
             if b.centered:
                 plan.align = Qt.AlignHCenter | Qt.AlignTop
@@ -264,22 +269,52 @@ class Overlay(QWidget):
                 fh = QFontMetricsF(plan.font).height()
                 if fh > plan.rect.height():
                     plan.rect.adjust(0, -(fh - plan.rect.height()) / 2, 0, (fh - plan.rect.height()) / 2)
-            plans.append((b, plan, line_h))
+            plans.append((b, plan, line_h, clip))
         # Сначала все плашки, потом весь текст: иначе плашка соседней надписи срезает буквы.
-        for b, plan, line_h in plans:
+        for b, plan, line_h, clip in plans:
+            if clip is not None:
+                p.setClipRegion(clip)
+            else:
+                p.setClipping(False)
             bg = QColor(*b.bg)
             bg.setAlphaF(self.plate_opacity)
             path = QPainterPath()
             pad = max(2.0, line_h * 0.14)  # плашка чуть больше рамки OCR: хвосты букв и сглаживание
             path.addRoundedRect(plan.rect.adjusted(-pad - 1, -pad, pad + 1, pad), 4, 4)
             p.fillPath(path, bg)
-        for b, plan, _ in plans:
+        for b, plan, _, clip in plans:
+            if clip is not None:
+                p.setClipRegion(clip)
+            else:
+                p.setClipping(False)
             p.setFont(plan.font)
             p.setPen(QPen(QColor(*b.fg)))
             opt = QTextOption()
             opt.setWrapMode(QTextOption.WordWrap if plan.wrap else QTextOption.NoWrap)
             opt.setAlignment(plan.align)
             p.drawText(plan.rect, b.translation, opt)
+        p.setClipping(False)
+
+    def _window_of(self, rect: QRectF, bounds: QRectF) -> tuple[QRectF, QRegion | None]:
+        """Окно, в котором стоит текст (рамка для раскладки), и область, где можно рисовать:
+        внутри этого окна, но не поверх окон, лежащих выше него, и не поверх окон переводчика."""
+        if self.sink is not None or not (self.windows or self.own_rects):
+            return bounds, None
+        pt = (rect.left() + min(6.0, rect.width() / 2), rect.center().y())
+        local = [self.to_local(w) for w in self.windows]
+        area, above = bounds, []
+        for r in local:
+            if r.contains(pt[0], pt[1]):
+                area = r & bounds
+                break
+            above.append(r)
+        if area.isEmpty():
+            area = bounds
+        region = QRegion(area.toAlignedRect())
+        for r in above + [self.to_local(o) for o in self.own_rects]:
+            if r.intersects(area):
+                region = region.subtracted(QRegion(r.toAlignedRect()))
+        return area, region
 
     def _paint_subs(self, p: QPainter, blocks: list[Block]) -> None:
         items = [b for b in blocks if self.subs_short_labels or not is_short_label(b)]
@@ -438,7 +473,8 @@ def fit_block(text: str, rect: QRectF, line_h: float, scale: float, bounds: QRec
     if single and right is not None:
         # Справа на той же высоте стоит другая надпись (меню, таблица): занимаем место до неё,
         # а если не хватает — уменьшаем шрифт сильнее, чтобы не залезть на соседа.
-        room = max(room, right - r.left() - 4)
+        # Далёкий «сосед» (соседняя колонка, боковая панель) — не повод вытягивать строку через полэкрана.
+        room = max(room, min(right - r.left() - 4, max(r.width() * 1.3, r.width() + 60)))
         steps = (1.0, 0.92, 0.85, 0.78, 0.7)
     elif single:
         # Справа соседей нет, но там может быть картинка: немного места берём, дальше уменьшаем.
@@ -458,46 +494,37 @@ def fit_block(text: str, rect: QRectF, line_h: float, scale: float, bounds: QRec
                 return FitPlan(r, QFont(font), align)
     # Не влезло: оставляем последний размер и растягиваем рамку (одну строку — вправо, абзац — вниз).
     fm = QFontMetricsF(font)
-    if single and right is not None:
-        # Сосед вплотную (меню): ужимаем строку ровно до свободного места, но не мельче 60 %.
-        need = fm.horizontalAdvance(text) + 4
-        k = max(0.6 / steps[-1], min(1.0, room / need))
-        font.setPixelSize(max(9, round(font.pixelSize() * k)))
-        fm = QFontMetricsF(font)
     if single:
+        # Сколько места справа: до соседа или чуть шире оригинала, но не за край окна.
+        width = max(r.width(), min(room, bounds.right() - r.left() - 2))
         need = fm.horizontalAdvance(text) + 4
-        if right is None and r.width() >= 250:
-            # Длинная строка (фраза в окне события): переносим на вторую строку, а не вылезаем
-            # за край окна вправо.
-            r.setWidth(room)
-        elif need <= bounds.width() * 0.6:
+        if right is not None:
+            # Сосед вплотную (меню): ужимаем строку ровно до свободного места, но не мельче 60 %.
+            k = max(0.6 / steps[-1], min(1.0, width / need))
+            font.setPixelSize(max(9, round(font.pixelSize() * k)))
+            fm = QFontMetricsF(font)
+            need = fm.horizontalAdvance(text) + 4
+            if need <= width + 1:
+                return FitPlan(_widen(r, need, bounds), QFont(font), Qt.AlignLeft | Qt.AlignVCenter, wrap=False)
+        elif r.width() < 250 and need <= min(max(r.width() * 1.3, r.width() + 60), bounds.right() - r.left() - 2):
+            # Короткая надпись (характеристика в игре): чуть вправо, если там есть место в том же окне.
             return FitPlan(_widen(r, need, bounds), QFont(font), Qt.AlignLeft | Qt.AlignVCenter, wrap=False)
-        else:
-            r.setWidth(max(r.width(), min(bounds.width() * 0.4, need)))
+        # Длинный перевод короткой надписи: переносим на вторую-третью строку в той же колонке и чуть
+        # уменьшаем шрифт — не вылезаем вправо на соседнее окно или колонку.
+        for k in (1.0, 0.92, 0.85):
+            f2 = QFont(font)
+            f2.setPixelSize(max(9, round(font.pixelSize() * k)))
+            fm2 = QFontMetricsF(f2)
+            if len(wrap_lines(text, fm2, width)) <= 2:
+                break
+        font, fm = f2, fm2
+        r.setWidth(width)
     lines = wrap_lines(text, fm, r.width())
     r.setHeight(max(r.height(), len(lines) * fm.lineSpacing() + 2))
     if r.bottom() > bounds.bottom():
         r.moveBottom(bounds.bottom())
     if r.right() > bounds.right():
         r.moveRight(bounds.right())
-    return FitPlan(r, QFont(font), align)
-    # Не влезло даже мельче: оставляем 85 % размера и растягиваем рамку.
-    font.setPixelSize(max(9, round(base * 0.85)))
-    fm = QFontMetricsF(font)
-    if single:
-        need = fm.horizontalAdvance(text) + 4
-        if right is None and r.width() >= 250:
-            # Длинная строка (фраза в окне события): переносим на вторую строку, а не вылезаем
-            # за край окна вправо.
-            r.setWidth(room)
-        elif need <= bounds.width() * 0.6:
-            return FitPlan(_widen(r, need, bounds), QFont(font), Qt.AlignLeft | Qt.AlignVCenter, wrap=False)
-        else:
-            r.setWidth(max(r.width(), min(bounds.width() * 0.4, need)))
-    lines = wrap_lines(text, fm, r.width())
-    r.setHeight(max(r.height(), len(lines) * fm.lineSpacing() + 2))
-    if r.bottom() > bounds.bottom():
-        r.moveBottom(bounds.bottom())
-    if r.right() > bounds.right():
-        r.moveRight(bounds.right())
+    if r.left() < bounds.left():
+        r.moveLeft(bounds.left())
     return FitPlan(r, QFont(font), align)

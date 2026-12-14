@@ -1,6 +1,7 @@
 """Кадр → строки (OCR) → абзацы → перевод → цвета плашек. Без интерфейса."""
 from __future__ import annotations
 
+import copy
 import logging
 import time
 from dataclasses import dataclass, field
@@ -11,7 +12,7 @@ import numpy as np
 from screen_translator.core.capture import Frame, Monitor
 from screen_translator.core.colors import sample_colors
 from screen_translator.core.glossary import Glossary
-from screen_translator.core.layout import Block, group_lines
+from screen_translator.core.layout import Block, Line, group_lines
 from screen_translator.core.translator import Translator, worth_translating
 
 log = logging.getLogger(__name__)
@@ -113,3 +114,63 @@ def stale_blocks(blocks: list[Block], area: tuple[int, int, int, int], old_thumb
         if sub.size == 0 or sub.any():
             out.append(i)
     return out
+
+
+def small_gray(bgr: np.ndarray) -> np.ndarray:
+    """Серая копия кадра в половину размера — для поиска сдвига картинки (прокрутка, камера)."""
+    g = bgr[::2, ::2].astype(np.float32)
+    return g[..., 0] * 0.11 + g[..., 1] * 0.59 + g[..., 2] * 0.30
+
+
+def find_shift(old: np.ndarray, new: np.ndarray) -> tuple[float, float] | None:
+    """Сдвиг картинки (dx, dy) в пикселях половинного кадра или None, если сдвига нет / он неясен."""
+    import cv2
+
+    if old is None or new is None or old.shape != new.shape or min(old.shape) < 32:
+        return None
+    win = cv2.createHanningWindow((old.shape[1], old.shape[0]), cv2.CV_32F)
+    (dx, dy), resp = cv2.phaseCorrelate(old, new, win)
+    if resp < 0.05 or (abs(dx) < 1 and abs(dy) < 1):
+        return None
+    if abs(dx) > old.shape[1] * 0.6 or abs(dy) > old.shape[0] * 0.6:
+        return None
+    return dx, dy
+
+
+def _patch(img: np.ndarray, x0: int, y0: int, x1: int, y1: int) -> np.ndarray | None:
+    h, w = img.shape
+    if x0 < 0 or y0 < 0 or x1 > w or y1 > h or x1 - x0 < 2 or y1 - y0 < 2:
+        return None
+    return img[y0:y1, x0:x1]
+
+
+def shift_blocks(blocks: list[Block], area: tuple[int, int, int, int], old: np.ndarray, new: np.ndarray,
+                 tol: float = 14.0) -> tuple[list[Block], tuple[float, float]] | None:
+    """Прокрутили страницу или сдвинули камеру: передвинуть готовые плашки вместе с текстом, не дожидаясь
+    распознавания. Каждый абзац проверяется: под новой рамкой должна быть та же картинка, что была под старой.
+    Неподвижные абзацы (шапка сайта, интерфейс игры) остаются на месте, пропавшие — убираются.
+    None — сдвига нет."""
+    sh = find_shift(old, new)
+    if sh is None:
+        return None
+    dx, dy = sh
+    left, top = area[0], area[1]
+    out = []
+    for b in blocks:
+        x0, y0, x1, y1 = b.box
+        sx0, sy0, sx1, sy1 = (int((x0 - left) / 2), int((y0 - top) / 2), int((x1 - left) / 2) + 1, int((y1 - top) / 2) + 1)
+        before = _patch(old, sx0, sy0, sx1, sy1)
+        if before is None:
+            continue
+        idx, idy = int(round(dx)), int(round(dy))
+        moved = _patch(new, sx0 + idx, sy0 + idy, sx1 + idx, sy1 + idy)
+        if moved is not None and float(np.abs(moved - before).mean()) < tol:
+            nb = copy.copy(b)
+            nb.lines = [Line(ln.text, (ln.box[0] + dx * 2, ln.box[1] + dy * 2, ln.box[2] + dx * 2, ln.box[3] + dy * 2),
+                             ln.score) for ln in b.lines]
+            out.append(nb)
+            continue
+        same = _patch(new, sx0, sy0, sx1, sy1)
+        if same is not None and float(np.abs(same - before).mean()) < tol:
+            out.append(b)  # не сдвинулся (неподвижная часть экрана)
+    return out, (dx * 2, dy * 2)

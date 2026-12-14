@@ -332,6 +332,12 @@ def run_gui(args) -> int:
                     g, k = w.frameGeometry(), w.devicePixelRatioF()
                     r = (int(g.left() * k), int(g.top() * k), int((g.right() + 1) * k), int((g.bottom() + 1) * k))
                 rects.append(r)
+            wins = winutil.visible_windows() if winutil.IS_WIN else []
+            if rects != self._own_rects or wins != self.overlay.windows:
+                self.overlay.own_rects = list(rects)
+                self.overlay.windows = wins
+                if self.overlay.isVisible():
+                    self.overlay.update()  # окно сдвинули или открыли настройки — перерисовать по новым рамкам
             self._own_rects = rects
 
         def _ingame_tick(self) -> None:

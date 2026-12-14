@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 
 log = logging.getLogger(__name__)
@@ -70,6 +71,54 @@ def window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
     if not user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(r)):
         return None
     return r.left, r.top, r.right, r.bottom
+
+
+def visible_windows() -> list[tuple[int, int, int, int]]:
+    """Рамки видимых окон других программ сверху вниз (как они лежат на экране), в физических пикселях.
+    По ним перевод не вылезает за окно своего текста и не закрывает соседние окна. Пусто не на Windows."""
+    if not IS_WIN:
+        return []
+    out: list[tuple[int, int, int, int]] = []
+    me = os.getpid()
+    try:
+        dwm = ctypes.WinDLL("dwmapi")
+    except OSError:
+        dwm = None
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(hwnd, _):
+        try:
+            if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+                return True
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value == me:
+                return True
+            ex = user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+            if ex & WS_EX_TRANSPARENT and ex & WS_EX_LAYERED:  # чужие оверлеи, пропускающие клики
+                return True
+            r = wintypes.RECT()
+            if dwm is not None:
+                cloaked = wintypes.DWORD()
+                if dwm.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), 4) == 0 and cloaked.value:
+                    return True  # окно другого рабочего стола или спрятанное приложение UWP
+                ok = dwm.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(r), ctypes.sizeof(r)) == 0  # без тени
+            else:
+                ok = False
+            if not ok and not user32.GetWindowRect(hwnd, ctypes.byref(r)):
+                return True
+            if r.right - r.left >= 40 and r.bottom - r.top >= 30:
+                out.append((r.left, r.top, r.right, r.bottom))
+        except Exception:
+            pass
+        return True
+
+    try:
+        user32.EnumWindows(cb, 0)
+    except Exception as e:  # noqa: BLE001
+        log.debug("EnumWindows: %s", e)
+        return []
+    return out[:200]
 
 
 def foreground_info(overlay_hwnd: int = 0) -> dict | None:
