@@ -1,0 +1,738 @@
+"""Точка входа: трей, оверлей, фоновый поток перевода, горячие клавиши, обновления.
+
+    ScreenTranslator.exe                 обычный запуск
+    ScreenTranslator.exe --minimized     запуск свёрнутым в трей (автозапуск с Windows)
+    ScreenTranslator.exe --selftest КАРТИНКА [--out результат.json]   проверка распознавания и перевода без окон
+    ScreenTranslator.exe --smoke 6 --shot окно.png    открыть окна, показать пример, сохранить снимок, выйти
+    ScreenTranslator.exe --update-now    проверить, скачать и поставить обновление без вопросов (для проверки)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import logging.handlers
+import os
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+
+from screen_translator import APP_ID, APP_NAME, __version__, config, paths
+
+log = logging.getLogger("screen_translator")
+
+
+# ---------------------------------------------------------------- журнал
+def setup_logging(verbose: bool = False) -> None:
+    root = logging.getLogger()
+    root.setLevel(logging.DEBUG if verbose else logging.INFO)
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    try:
+        fh = logging.handlers.RotatingFileHandler(paths.log_file(), maxBytes=2_000_000, backupCount=2, encoding="utf-8")
+        fh.setFormatter(fmt)
+        root.addHandler(fh)
+    except OSError:
+        pass
+    if sys.stderr:
+        sh = logging.StreamHandler(sys.stderr)
+        sh.setFormatter(fmt)
+        root.addHandler(sh)
+
+    def hook(t, v, tb):
+        log.critical("Необработанная ошибка:\n%s", "".join(traceback.format_exception(t, v, tb)))
+    sys.excepthook = hook
+    threading.excepthook = lambda a: hook(a.exc_type, a.exc_value, a.exc_traceback)
+
+
+# ---------------------------------------------------------------- движок
+def make_engine(s: config.Settings):
+    from screen_translator.core import glossary as G
+    from screen_translator.core.engine import Engine
+
+    model = paths.mt_model_dir()
+    if model is None:
+        raise FileNotFoundError("Модель перевода не найдена. Переустановите программу полным установщиком "
+                                f"({APP_ID}-Setup-….exe).")
+    files = G.available(paths.builtin_glossaries_dir(), paths.user_glossary_file())
+    gl = G.build(files, s.glossaries)
+    return Engine(model, gpu=s.gpu, threads=s.cpu_threads, glossary=gl, cache_file=paths.cache_file(),
+                  cuda_dirs=[paths.app_root(), paths.cuda_dir()])
+
+
+def selftest(image: str, out: str | None) -> int:
+    """Распознать и перевести картинку без интерфейса. Код возврата 0 — нашёлся и перевёлся текст."""
+    import numpy as np
+    from PIL import Image
+
+    from screen_translator.core.capture import Frame, Monitor
+
+    s = config.load()
+    t0 = time.perf_counter()
+    eng = make_engine(s)
+    load_s = time.perf_counter() - t0
+    img = np.array(Image.open(image).convert("RGB"))[:, :, ::-1].copy()
+    mon = Monitor(1, 0, 0, img.shape[1], img.shape[0])
+    res = eng.process(Frame(img, 0, 0, mon), s.min_confidence)
+    res2 = eng.process(Frame(img, 0, 0, mon), s.min_confidence)  # второй раз — из кэша
+    report = {
+        "version": __version__, "load_s": round(load_s, 2), "ocr_device": eng.devices[0], "mt_device": eng.devices[1],
+        "ocr_ms": res.ocr_ms, "mt_ms": res.mt_ms, "mt_ms_cached": res2.mt_ms,
+        "blocks": [{"en": b.text, "ru": b.translation, "box": [round(v) for v in b.box]} for b in res.blocks],
+    }
+    text = json.dumps(report, ensure_ascii=False, indent=1)
+    if out:
+        Path(out).write_text(text, "utf-8")
+    else:
+        sys.stdout.buffer.write(text.encode("utf-8") + b"\n")
+    ok = any(any("а" <= c.lower() <= "я" for c in b["ru"]) for b in report["blocks"])
+    return 0 if ok else 2
+
+
+# ---------------------------------------------------------------- интерфейс
+def run_gui(args) -> int:
+    from PySide6.QtCore import QObject, Qt, QTimer, Signal
+    from PySide6.QtGui import QActionGroup, QGuiApplication, QIcon
+    from PySide6.QtNetwork import QLocalServer, QLocalSocket
+    from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+    from screen_translator import updater
+    from screen_translator.core import glossary as G
+    from screen_translator.core.capture import Monitor
+    from screen_translator.core.engine import Result
+    from screen_translator.core.layout import Block, Line
+    from screen_translator.core.worker import CaptureSpec, Worker
+    from screen_translator.ui import theme, winutil
+    from screen_translator.ui.help import HelpDialog
+    from screen_translator.ui.hotkeys import HotkeyManager
+    from screen_translator.ui.overlay import Overlay
+    from screen_translator.ui.region import RegionSelector
+    from screen_translator.ui.settings_window import SettingsWindow
+
+    QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    app = QApplication(sys.argv[:1])
+    app.setApplicationName(APP_ID)
+    app.setApplicationDisplayName(APP_NAME)
+    app.setQuitOnLastWindowClosed(False)
+    icon = QIcon(str(paths.package_dir() / "assets" / "icon.png"))
+    app.setWindowIcon(icon)
+
+    # Одна копия программы: вторая просит первую показать окно и выходит.
+    server_name = f"{APP_ID}-{os.environ.get('USERNAME') or os.environ.get('USER') or 'user'}"
+    if not args.smoke:
+        sock = QLocalSocket()
+        sock.connectToServer(server_name)
+        if sock.waitForConnected(300):
+            sock.write(b"show")
+            sock.flush()
+            sock.waitForBytesWritten(300)
+            return 0
+    mutex = _win_mutex("ScreenTranslatorRunning")  # установщик обновления ждёт, пока он не исчезнет
+
+    class Bridge(QObject):
+        result = Signal(object, str)
+        status = Signal(str, str)
+        hotkey = Signal(str)
+        hotkey_error = Signal(str)
+        capture_hide = Signal(bool, object)
+        call_done = Signal(object, object)
+        update = Signal(str, str, int)
+
+    class Controller(QObject):
+        status_changed = Signal(str, str)
+        running_changed = Signal(bool)
+        update_state = Signal(str, str, int)
+        settings_replaced = Signal()
+
+        def __init__(self):
+            super().__init__()
+            self.settings = config.load()
+            self.running = False
+            self.last_status: tuple[str, str] | None = None
+            self.bridge = Bridge()
+            self.bridge.result.connect(self._on_result)
+            self.bridge.status.connect(self._on_status)
+            self.bridge.hotkey.connect(self._on_hotkey)
+            self.bridge.hotkey_error.connect(self._on_hotkey_error)
+            self.bridge.capture_hide.connect(self._on_capture_hide)
+            self.bridge.call_done.connect(lambda cb, val: cb(val))
+            self.bridge.update.connect(self._on_update)
+            self.glossary_files = G.available(paths.builtin_glossaries_dir(), paths.user_glossary_file())
+            self.overlay = Overlay()
+            self._apply_overlay_settings()
+            self._hidden_for_capture = False
+            self._manual_shown = False
+            self._manual_timer = QTimer(self)
+            self._manual_timer.setSingleShot(True)
+            self._manual_timer.timeout.connect(self._manual_hide)
+            self.worker: Worker | None = None
+            self.window: SettingsWindow | None = None
+            self.update_info = None
+            self._update_busy = False
+            self._tray_hint_shown = False
+            self._last_notice = (0.0, "")
+            self._build_tray()
+            self.hotkeys = HotkeyManager(lambda name: self.bridge.hotkey.emit(name),
+                                         lambda msg: self.bridge.hotkey_error.emit(msg))
+            self.hotkeys.start()
+            self._register_hotkeys()
+            self.start_worker()
+            theme.apply(app, self.settings.theme)
+            self._upd_timer = QTimer(self)
+            self._upd_timer.timeout.connect(lambda: self.check_updates(manual=False))
+            self._upd_timer.start(4 * 3600 * 1000)
+            QTimer.singleShot(int(os.environ.get("ST_UPDATE_DELAY_MS", "10000")),
+                              lambda: self.check_updates(manual=False))
+            if paths.is_frozen():
+                winutil.set_autostart(self.settings.autostart, _autostart_cmd())
+
+        # ----- поток перевода -----
+        def _spec(self) -> CaptureSpec:
+            s = self.settings
+            return CaptureSpec(monitor=s.monitor, region=s.region if s.area == "region" else None,
+                               interval_ms=s.interval_ms, min_score=s.min_confidence)
+
+        def start_worker(self) -> None:
+            if self.worker:
+                self.worker.stop()
+                self.worker.join(timeout=5)
+            s = self.settings
+            self.worker = Worker(lambda: make_engine(s), self._spec(),
+                                 on_result=lambda r, k: self.bridge.result.emit(r, k),
+                                 on_status=lambda c, t: self.bridge.status.emit(c, t),
+                                 before_capture=self._before_capture, after_capture=self._after_capture)
+            self.worker.start()
+            if self.running and s.mode == "auto":
+                self.worker.set_auto(True)
+
+        def _before_capture(self) -> None:
+            # Если окно перевода нельзя исключить из снимка (старая Windows или выключено в настройках),
+            # прячем его на время снимка, иначе программа прочитает свой же перевод.
+            if self.overlay.isVisible() and not self.overlay.capture_excluded:
+                ev = threading.Event()
+                self.bridge.capture_hide.emit(True, ev)
+                ev.wait(0.5)
+                time.sleep(0.04)  # дать Windows перерисовать экран
+                self._hidden_for_capture = True
+
+        def _after_capture(self) -> None:
+            if self._hidden_for_capture:
+                self._hidden_for_capture = False
+                self.bridge.capture_hide.emit(False, None)
+
+        def _on_capture_hide(self, hide: bool, ev) -> None:
+            if hide:
+                self.overlay.setWindowOpacity(0.0)
+                app.processEvents()
+                ev.set()
+            else:
+                self.overlay.setWindowOpacity(1.0)
+
+        def _on_result(self, res: Result, kind: str) -> None:
+            if not self.running and not self._manual_shown:
+                return
+            self.overlay.show_result(res)
+            if kind == "full":
+                self._set_status("working", f"Перевожу: {len(res.blocks)} надписей "
+                                            f"(распознавание {res.ocr_ms} мс, перевод {res.mt_ms} мс)")
+                if self.settings.mode == "manual" and self._manual_shown and self.settings.manual_hide_s:
+                    self._manual_timer.start(self.settings.manual_hide_s * 1000)
+
+        def _on_status(self, code: str, text: str) -> None:
+            self._set_status(code, text)
+            if code in ("error", "warning"):
+                self.notify(text, error=code == "error")
+            if code == "ready" and self.worker and self.worker.engine and self.window:
+                o, m = self.worker.engine.devices
+                self.window.set_devices_text(f"Сейчас: распознавание — {'видеокарта' if o == 'gpu' else 'процессор'}, "
+                                             f"перевод — {'видеокарта' if m == 'cuda' else 'процессор'}.")
+
+        def _set_status(self, code: str, text: str) -> None:
+            self.last_status = (code, text)
+            self.status_changed.emit(code, text)
+            self.tray.setToolTip(f"{APP_NAME}\n{text}"[:120])
+
+        def notify(self, text: str, error: bool = False) -> None:
+            now = time.monotonic()
+            if self._last_notice[1] == text and now - self._last_notice[0] < 60:
+                return
+            self._last_notice = (now, text)
+            self.tray.showMessage(APP_NAME, text, QSystemTrayIcon.Critical if error else QSystemTrayIcon.Warning, 8000)
+
+        # ----- действия -----
+        def toggle_running(self) -> None:
+            self.set_running(not self.running)
+
+        def set_running(self, on: bool) -> None:
+            self.running = on
+            if self.worker:
+                self.worker.set_auto(on and self.settings.mode == "auto")
+            if not on:
+                self._manual_shown = False
+                self.overlay.clear()
+                self.overlay.hide()
+                self._set_status("ready", "Перевод выключен")
+            else:
+                self.overlay.set_user_hidden(False)
+                self.act_hide.setChecked(False)
+                if self.settings.mode == "manual":
+                    self._set_status("ready", f"Ручной режим: нажмите {self.settings.hk_translate}, чтобы перевести экран")
+                else:
+                    self._set_status("working", "Перевод включён: слежу за экраном")
+            self.act_run.setChecked(on)
+            self.running_changed.emit(on)
+
+        def translate_now(self) -> None:
+            if not self.worker:
+                return
+            if self.settings.mode == "manual":
+                if self._manual_shown and self.overlay.isVisible():
+                    self._manual_hide()
+                    return
+                self._manual_shown = True
+                self.overlay.set_user_hidden(False)
+            elif not self.running:
+                self.set_running(True)
+            self._set_status("working", "Распознаю и перевожу…")
+            self.worker.translate_now()
+
+        def _manual_hide(self) -> None:
+            self._manual_shown = False
+            self.overlay.clear()
+            self.overlay.hide()
+
+        def toggle_hidden(self) -> None:
+            hidden = not self.overlay.user_hidden
+            self.overlay.set_user_hidden(hidden)
+            self.act_hide.setChecked(hidden)
+
+        def toggle_display(self) -> None:
+            self.settings.display = "subs" if self.settings.display == "over" else "over"
+            self.apply_settings({"display"})
+            if self.window:
+                self.window.reload_from_settings()
+
+        def select_region(self) -> None:
+            mon = self._current_monitor()
+            self._region_sel = RegionSelector(mon)
+            self._region_sel.selected.connect(self._on_region)
+            self._region_sel.cancelled.connect(lambda: self.window and self.window.region_changed())
+            self.overlay.hide()
+            self._region_sel.start()
+
+        def _on_region(self, x: int, y: int, w: int, h: int) -> None:
+            self.settings.region = [x, y, w, h]
+            self.settings.area = "region"
+            self.apply_settings({"region", "area"})
+            if self.window:
+                self.window.region_changed()
+            if not self.running:
+                self.set_running(True)
+            elif self.worker:
+                self.worker.translate_now()
+
+        def whole_screen(self) -> None:
+            self.settings.area = "screen"
+            self.apply_settings({"area"})
+            if self.window:
+                self.window.region_changed()
+
+        def _current_monitor(self) -> Monitor | None:
+            try:
+                from screen_translator.core.capture import list_monitors
+                mons = list_monitors()
+                return next((m for m in mons if m.index == self.settings.monitor), mons[0] if mons else None)
+            except Exception:
+                return None
+
+        def show_demo(self) -> None:
+            mon = self._current_monitor() or Monitor(1, 0, 0, 1920, 1080)
+            cx, cy = mon.left + mon.width // 2, mon.top + mon.height // 3
+            b1 = Block([Line("KITE SHIELD", (cx - 160, cy, cx + 160, cy + 34))], "КАПЛЕВИДНЫЙ ЩИТ", (52, 38, 28), (235, 205, 140))
+            b2 = Block([Line("An elongated wooden shield covered in leather that offers good protection.",
+                             (cx - 260, cy + 50, cx + 260, cy + 74)),
+                        Line("Somewhat bulky to handle in close combat.", (cx - 260, cy + 76, cx + 140, cy + 100))],
+                       "Удлинённый деревянный щит, обтянутый кожей, хорошо защищает. "
+                       "Немного громоздок в ближнем бою.", (40, 30, 24), (225, 220, 205))
+            b3 = Block([Line("Melee Defense + 15", (cx - 160, cy + 120, cx + 60, cy + 144))],
+                       "Защита в ближнем бою + 15", (34, 30, 28), (120, 200, 120))
+            res = Result([b1, b2, b3], mon, (mon.left, mon.top, mon.width, mon.height))
+            self._demo_prev = (self.overlay.result, self.overlay.user_hidden)
+            self.overlay.set_user_hidden(False)
+            self.overlay.show_result(res)
+            self.overlay.show()
+            QTimer.singleShot(5000, self._end_demo)
+
+        def _end_demo(self) -> None:
+            prev, hidden = getattr(self, "_demo_prev", (None, False))
+            self.overlay.show_result(prev if self.running else None)
+            if not self.running or not (prev and prev.blocks):
+                self.overlay.hide()
+            if self.running:
+                self.overlay.set_user_hidden(hidden)
+
+        # ----- настройки -----
+        def _apply_overlay_settings(self) -> None:
+            s, o = self.settings, self.overlay
+            o.display, o.font_scale, o.plate_opacity = s.display, s.font_scale, s.plate_opacity
+            o.subs_position, o.subs_font_size, o.subs_max_lines = s.subs_position, s.subs_font_size, s.subs_max_lines
+            o.subs_short_labels = s.subs_short_labels
+            o.set_exclude_capture(s.exclude_from_capture)
+            o.update()
+
+        def apply_settings(self, keys: set[str]) -> None:
+            s = self.settings.normalized()
+            try:
+                config.save(s)
+            except OSError as e:
+                self.notify(f"Настройки не сохранились: {e}", error=True)
+            self._apply_overlay_settings()
+            if keys & {"monitor", "region", "area", "interval_ms", "min_confidence"} and self.worker:
+                self.worker.set_spec(self._spec())
+                if keys & {"monitor", "region", "area"}:
+                    self.overlay.clear()
+            if "mode" in keys:
+                self._manual_shown = False
+                if self.worker:
+                    self.worker.set_auto(self.running and s.mode == "auto")
+                if self.running:
+                    self.set_running(True)
+                self.act_mode_auto.setChecked(s.mode == "auto")
+                self.act_mode_manual.setChecked(s.mode == "manual")
+            if "display" in keys:
+                self.act_disp_over.setChecked(s.display == "over")
+                self.act_disp_subs.setChecked(s.display == "subs")
+            if any(k.startswith("hk_") for k in keys):
+                self._register_hotkeys()
+                self._update_tray_labels()
+            if "glossaries" in keys:
+                self.reload_glossaries()
+            if keys & {"gpu", "cpu_threads"}:
+                self.start_worker()
+            if "theme" in keys:
+                theme.apply(app, s.theme)
+                if self.window:
+                    self.window.on_status(*(self.last_status or ("ready", "")))
+            if "autostart" in keys and paths.is_frozen():
+                if not winutil.set_autostart(s.autostart, _autostart_cmd()):
+                    self.notify("Не удалось настроить автозапуск с Windows", error=True)
+
+        def reset_settings(self) -> None:
+            keep_first = self.settings.first_run_done
+            self.settings = config.Settings(first_run_done=keep_first)
+            if self.window:
+                self.window.s = self.settings
+            self.apply_settings({"mode", "display", "monitor", "area", "region", "interval_ms", "glossaries",
+                                 "theme", "hk_translate", "autostart", "gpu"})
+            self.settings_replaced.emit()
+
+        def reload_glossaries(self) -> None:
+            self.glossary_files = G.available(paths.builtin_glossaries_dir(), paths.user_glossary_file())
+            gl = G.build(self.glossary_files, self.settings.glossaries)
+            if self.worker:
+                self.worker.call(lambda eng: eng.translator.set_glossary(gl))
+            self.overlay.clear()
+
+        def save_user_glossary(self, terms: dict[str, str]) -> None:
+            f = next((f for f in self.glossary_files if f.id == "user"), None)
+            if f is None:
+                f = G.GlossaryFile(id="user", name="Мой словарь", path=paths.user_glossary_file())
+            f.terms = terms
+            f.save(paths.user_glossary_file())
+            self.reload_glossaries()
+
+        def clear_cache(self) -> None:
+            if self.worker:
+                self.worker.call(lambda eng: eng.translator.clear_cache())
+            try:
+                paths.cache_file().unlink(missing_ok=True)
+            except OSError:
+                pass
+            self.overlay.clear()
+            self._set_status("ready", "Память переводов очищена")
+
+        def test_translate(self, text: str, cb) -> None:
+            if not self.worker or not self.worker.is_alive():
+                cb("модели не загружены — смотрите сообщение вверху окна")
+                return
+            self.worker.call(lambda eng: self.bridge.call_done.emit(cb, eng.translator.translate([text])[0]))
+
+        # ----- горячие клавиши -----
+        def _register_hotkeys(self) -> None:
+            s = self.settings
+            self.hotkeys.set({"translate": s.hk_translate, "toggle": s.hk_toggle_auto, "region": s.hk_region,
+                              "hide": s.hk_hide, "display": s.hk_display})
+
+        def _on_hotkey(self, name: str) -> None:
+            {"translate": self.translate_now, "toggle": self.toggle_running, "region": self.select_region,
+             "hide": self.toggle_hidden, "display": self.toggle_display}.get(name, lambda: None)()
+
+        def _on_hotkey_error(self, msg: str) -> None:
+            self.notify(msg)
+            if self.window:
+                self.window.on_hotkey_error(msg)
+
+        # ----- трей -----
+        def _build_tray(self) -> None:
+            self.tray = QSystemTrayIcon(icon)
+            m = QMenu()
+            self.act_open = m.addAction("Открыть настройки", self.show_window)
+            m.addSeparator()
+            self.act_run = m.addAction("Перевод включён", self.toggle_running)
+            self.act_run.setCheckable(True)
+            self.act_now = m.addAction("Перевести сейчас", self.translate_now)
+            self.act_hide = m.addAction("Спрятать перевод", self.toggle_hidden)
+            self.act_hide.setCheckable(True)
+            m.addSeparator()
+            mode = m.addMenu("Режим")
+            g = QActionGroup(m)
+            self.act_mode_auto = mode.addAction("Автоматически", lambda: self._set_mode("auto"))
+            self.act_mode_manual = mode.addAction("По горячей клавише", lambda: self._set_mode("manual"))
+            for a in (self.act_mode_auto, self.act_mode_manual):
+                a.setCheckable(True)
+                g.addAction(a)
+            self.act_mode_auto.setChecked(self.settings.mode == "auto")
+            self.act_mode_manual.setChecked(self.settings.mode == "manual")
+            disp = m.addMenu("Показ")
+            g2 = QActionGroup(m)
+            self.act_disp_over = disp.addAction("Поверх оригинала", lambda: self._set_display("over"))
+            self.act_disp_subs = disp.addAction("Субтитрами", lambda: self._set_display("subs"))
+            for a in (self.act_disp_over, self.act_disp_subs):
+                a.setCheckable(True)
+                g2.addAction(a)
+            self.act_disp_over.setChecked(self.settings.display == "over")
+            self.act_disp_subs.setChecked(self.settings.display == "subs")
+            self.act_region = m.addAction("Выбрать область…", self.select_region)
+            m.addAction("Весь экран", self.whole_screen)
+            m.addSeparator()
+            m.addAction("Справка", self.show_help)
+            m.addAction("Проверить обновления", lambda: self.check_updates(manual=True))
+            m.addSeparator()
+            m.addAction("Выход", self.quit)
+            self._menu = m
+            self.tray.setContextMenu(m)
+            self.tray.activated.connect(lambda r: self.show_window() if r in (QSystemTrayIcon.Trigger,
+                                                                                QSystemTrayIcon.DoubleClick) else None)
+            self.tray.messageClicked.connect(self._on_message_clicked)
+            self.tray.setToolTip(APP_NAME)
+            self._update_tray_labels()
+            self.tray.show()
+
+        def _update_tray_labels(self) -> None:
+            s = self.settings
+            self.act_run.setText(f"Перевод включён\t{s.hk_toggle_auto}")
+            self.act_now.setText(f"Перевести сейчас\t{s.hk_translate}")
+            self.act_hide.setText(f"Спрятать перевод\t{s.hk_hide}")
+            self.act_region.setText(f"Выбрать область…\t{s.hk_region}")
+
+        def _set_mode(self, mode: str) -> None:
+            self.settings.mode = mode
+            self.apply_settings({"mode"})
+            if self.window:
+                self.window.reload_from_settings()
+
+        def _set_display(self, d: str) -> None:
+            self.settings.display = d
+            self.apply_settings({"display"})
+            if self.window:
+                self.window.reload_from_settings()
+
+        def _on_message_clicked(self) -> None:
+            if self.update_info and not self._update_busy:
+                self.show_window()
+                self.window.tabs.setCurrentIndex(4)
+            else:
+                self.show_window()
+
+        def notify_hidden_to_tray(self) -> None:
+            if not self._tray_hint_shown:
+                self._tray_hint_shown = True
+                self.tray.showMessage(APP_NAME, "Программа работает в трее (значок у часов). "
+                                                "Выход — правой кнопкой по значку → «Выход».",
+                                      QSystemTrayIcon.Information, 5000)
+
+        def show_window(self) -> None:
+            if self.window is None:
+                self.window = SettingsWindow(self)
+                if self.worker and self.worker.engine:
+                    o, m_ = self.worker.engine.devices
+                    self.window.set_devices_text(
+                        f"Сейчас: распознавание — {'видеокарта' if o == 'gpu' else 'процессор'}, "
+                        f"перевод — {'видеокарта' if m_ == 'cuda' else 'процессор'}.")
+            self.window.show()
+            self.window.setWindowState(self.window.windowState() & ~Qt.WindowMinimized)
+            self.window.raise_()
+            self.window.activateWindow()
+
+        def show_help(self) -> None:
+            HelpDialog(self.settings, self.window).exec()
+
+        # ----- обновления -----
+        def check_updates(self, manual: bool) -> None:
+            if not manual and not self.settings.check_updates:
+                return
+            if self._update_busy:
+                return
+            if not paths.is_frozen() and not os.environ.get("ST_UPDATE_URL"):
+                if manual:
+                    self.update_state.emit("none", "Обновления работают только в установленной программе", 0)
+                return
+            self._update_busy = True
+            self.update_state.emit("checking", "Проверяю обновления…", 0)
+
+            def job():
+                try:
+                    info = updater.check()
+                except updater.UpdateError as e:
+                    self.bridge.update.emit("error", str(e) if manual else "", 0)
+                    return
+                except Exception as e:  # noqa: BLE001
+                    log.exception("Проверка обновлений")
+                    self.bridge.update.emit("error", f"Не удалось проверить обновления: {e}" if manual else "", 0)
+                    return
+                self.update_info = info
+                if info:
+                    self.bridge.update.emit("available", f"Доступна версия {info.version}", 0)
+                else:
+                    self.bridge.update.emit("none", f"У вас последняя версия ({__version__})" if manual else "", 0)
+            threading.Thread(target=job, daemon=True, name="update-check").start()
+
+        def _on_update(self, state: str, text: str, progress: int) -> None:
+            if state in ("none", "error", "available"):
+                self._update_busy = False
+            if state == "available":
+                self.tray.showMessage(APP_NAME, f"{text}. Нажмите, чтобы обновить — настройки и словари сохранятся.",
+                                      QSystemTrayIcon.Information, 10000)
+            elif state == "error" and text:
+                self.notify(text, error=True)
+            elif state == "ready":
+                self._launch_update(Path(text))
+                return
+            self.update_state.emit(state, text or f"Версия {__version__}", progress)
+
+        def install_update(self, silent_ui: bool = False) -> None:
+            info = self.update_info
+            if not info or self._update_busy:
+                return
+            self._update_busy = True
+            self.update_state.emit("downloading", f"Скачиваю версию {info.version}…", 0)
+
+            def job():
+                try:
+                    p = updater.download(info, progress=lambda pct: self.bridge.update.emit(
+                        "downloading", f"Скачиваю версию {info.version}… {pct} %", pct))
+                except updater.UpdateError as e:
+                    self.bridge.update.emit("error", str(e), 0)
+                    return
+                self.bridge.update.emit("ready", str(p), 100)
+            threading.Thread(target=job, daemon=True, name="update-download").start()
+
+        def _launch_update(self, path: Path) -> None:
+            self.update_state.emit("installing", "Устанавливаю обновление, программа перезапустится…", 100)
+            try:
+                updater.launch_installer(path)
+            except Exception as e:  # noqa: BLE001
+                self._update_busy = False
+                self.notify(f"Не удалось запустить установщик: {e}", error=True)
+                return
+            self.quit()
+
+        # ----- выход -----
+        def quit(self) -> None:
+            try:
+                self.hotkeys.stop()
+                if self.worker:
+                    self.worker.stop()
+                    self.worker.join(timeout=3)
+            finally:
+                self.tray.hide()
+                app.quit()
+
+    ctl = Controller()
+
+    server = QLocalServer()
+    QLocalServer.removeServer(server_name)
+    server.listen(server_name)
+
+    def on_conn():
+        c = server.nextPendingConnection()
+        if c:
+            c.readyRead.connect(lambda: (c.readAll(), ctl.show_window()))
+    server.newConnection.connect(on_conn)
+
+    first_run = not ctl.settings.first_run_done
+    if not args.minimized or first_run:
+        ctl.show_window()
+    if first_run:
+        ctl.settings.first_run_done = True
+        config.save(ctl.settings)
+        QTimer.singleShot(400, ctl.show_help)
+    if ctl.settings.translate_on_start and not args.smoke:
+        ctl.set_running(True)
+
+    if args.update_now:
+        ctl.settings.check_updates = True
+
+        def upd_state(state, text, _p):
+            log.info("обновление: %s %s", state, text)
+            if state == "available":
+                ctl.install_update()
+            elif state in ("none", "error"):
+                log.error("обновление не найдено или ошибка: %s", text)
+                app.exit(3)
+        ctl.update_state.connect(upd_state)
+        QTimer.singleShot(500, lambda: ctl.check_updates(manual=True))
+
+    if args.smoke:
+        def shot():
+            ctl.show_demo()
+            QTimer.singleShot(1200, grab)
+
+        def grab():
+            if args.shot:
+                try:
+                    pix = ctl.window.grab()
+                    pix.save(args.shot)
+                    scr = QGuiApplication.primaryScreen().grabWindow(0)
+                    scr.save(str(Path(args.shot).with_name(Path(args.shot).stem + "-screen.png")))
+                except Exception:
+                    log.exception("снимок для проверки")
+            QTimer.singleShot(int(args.smoke * 1000), ctl.quit)
+        QTimer.singleShot(800, shot)
+
+    code = app.exec()
+    _ = mutex
+    return code
+
+
+def _autostart_cmd() -> str:
+    return f'"{sys.executable}" --minimized'
+
+
+def _win_mutex(name: str):
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    return ctypes.windll.kernel32.CreateMutexW(None, False, name)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog=APP_ID, description=APP_NAME)
+    ap.add_argument("--minimized", action="store_true", help="запуститься свёрнутым в трей")
+    ap.add_argument("--selftest", metavar="IMAGE", help="распознать и перевести картинку без окон")
+    ap.add_argument("--out", help="куда сохранить результат --selftest (JSON)")
+    ap.add_argument("--smoke", type=float, default=0, help="открыть окна, показать пример и выйти через N секунд")
+    ap.add_argument("--shot", help="сохранить снимок окна при --smoke")
+    ap.add_argument("--update-now", action="store_true", help="проверить и поставить обновление без вопросов")
+    ap.add_argument("--version", action="store_true")
+    ap.add_argument("--verbose", action="store_true")
+    args = ap.parse_args(argv)
+    if args.version:
+        print(__version__)
+        return 0
+    setup_logging(args.verbose)
+    log.info("%s %s запущен (%s)", APP_NAME, __version__, sys.platform)
+    if args.selftest:
+        return selftest(args.selftest, args.out)
+    return run_gui(args)

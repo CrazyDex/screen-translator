@@ -1,0 +1,206 @@
+"""Фоновый поток: снимок экрана → проверка, изменился ли он → распознавание и перевод.
+
+Интерфейс общается с потоком командами (очередь) и получает результаты через колбэки.
+Колбэки вызываются из этого потока — интерфейс сам переносит их в свой поток (сигналы Qt).
+"""
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+import time
+import traceback
+from dataclasses import dataclass
+from typing import Callable
+
+from screen_translator.core.capture import changed, looks_black, thumbnail
+from screen_translator.core.engine import Engine, Result, stale_blocks
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class CaptureSpec:
+    monitor: int = 1
+    region: list[int] | None = None  # [x, y, w, h] относительно монитора
+    interval_ms: int = 700
+    min_score: float = 0.6
+
+
+class Worker(threading.Thread):
+    """Команды: translate_now(), set_auto(bool), set_spec(CaptureSpec), reset(), stop()."""
+
+    def __init__(self, make_engine: Callable[[], Engine], spec: CaptureSpec,
+                 on_result: Callable[[Result, str], None], on_status: Callable[[str, str], None],
+                 make_grabber: Callable | None = None, before_capture: Callable[[], None] | None = None,
+                 after_capture: Callable[[], None] | None = None):
+        super().__init__(name="translator-worker", daemon=True)
+        self._make_engine = make_engine
+        self._make_grabber = make_grabber
+        self.spec = spec
+        self.on_result = on_result      # (result, kind): kind = "full" | "partial" (убраны устаревшие плашки)
+        self.on_status = on_status      # (code, text): loading / ready / working / warning / error
+        self.before_capture = before_capture
+        self.after_capture = after_capture
+        self.engine: Engine | None = None
+        self.auto = False
+        self._q: queue.Queue = queue.Queue()
+        self._running = True
+        self._last_thumb = None       # миниатюра последнего переведённого кадра
+        self._last_result: Result | None = None
+        self._last_area = None
+        self._black_warned = False
+        self.busy = False
+
+    # --- команды из интерфейса ---
+    def translate_now(self) -> None:
+        self._q.put(("now", None))
+
+    def set_auto(self, on: bool) -> None:
+        self._q.put(("auto", bool(on)))
+
+    def set_spec(self, spec: CaptureSpec) -> None:
+        self._q.put(("spec", spec))
+
+    def reset(self) -> None:
+        """Забыть последний кадр: следующий снимок переведётся заново (например, после смены словаря)."""
+        self._q.put(("reset", None))
+
+    def call(self, fn: Callable[[Engine], None]) -> None:
+        """Выполнить функцию с движком в этом потоке (смена словаря, очистка кэша)."""
+        self._q.put(("call", fn))
+
+    def stop(self) -> None:
+        self._running = False
+        self._q.put(("stop", None))
+
+    # --- поток ---
+    def run(self) -> None:
+        self.on_status("loading", "Загружаю модели распознавания и перевода…")
+        try:
+            self.engine = self._make_engine()
+        except Exception as e:
+            log.error("Модели не загрузились:\n%s", traceback.format_exc())
+            self.on_status("error", f"Не удалось загрузить модели: {e}")
+            return
+        ocr_dev, mt_dev = self.engine.devices
+        dev = {"gpu": "видеокарта", "cuda": "видеокарта", "cpu": "процессор"}
+        self.on_status("ready", f"Готов. Распознавание: {dev.get(ocr_dev, ocr_dev)}, перевод: {dev.get(mt_dev, mt_dev)}")
+        try:
+            grabber = self._make_grabber() if self._make_grabber else _default_grabber()
+        except Exception as e:
+            log.error("Захват экрана не запустился:\n%s", traceback.format_exc())
+            self.on_status("error", f"Не получается снимать экран: {e}")
+            return
+        try:
+            self._loop(grabber)
+        finally:
+            try:
+                grabber.close()
+            except Exception:
+                pass
+            try:
+                self.engine.translator.save_cache()
+            except Exception:
+                pass
+
+    def _loop(self, grabber) -> None:
+        next_tick = time.monotonic()
+        unstable = 0
+        while self._running:
+            timeout = max(0.0, next_tick - time.monotonic()) if self.auto else None
+            force = False
+            try:
+                cmd, arg = self._q.get(timeout=timeout)
+            except queue.Empty:
+                cmd, arg = "tick", None
+            if cmd == "stop":
+                return
+            if cmd == "auto":
+                self.auto = arg
+                self._last_thumb = None
+                next_tick = time.monotonic()
+                continue
+            if cmd == "spec":
+                self.spec = arg
+                self._last_thumb = None
+                continue
+            if cmd == "reset":
+                self._last_thumb = None
+                continue
+            if cmd == "call":
+                try:
+                    arg(self.engine)
+                except Exception:
+                    log.error("Ошибка команды:\n%s", traceback.format_exc())
+                self._last_thumb = None
+                if self.auto:
+                    next_tick = time.monotonic()
+                continue
+            if cmd == "now":
+                force = True
+            elif not self.auto:
+                continue
+            next_tick = time.monotonic() + self.spec.interval_ms / 1000
+            try:
+                unstable = self._step(grabber, force, unstable)
+            except Exception as e:
+                log.error("Ошибка в цикле перевода:\n%s", traceback.format_exc())
+                self.on_status("error", f"Ошибка при переводе: {e}")
+                time.sleep(1.0)
+
+    def _grab(self, grabber):
+        if self.before_capture:
+            self.before_capture()
+        try:
+            return grabber.grab(self.spec.monitor, self.spec.region)
+        finally:
+            if self.after_capture:
+                self.after_capture()
+
+    def _step(self, grabber, force: bool, unstable: int) -> int:
+        frame = self._grab(grabber)
+        if looks_black(frame.bgr):
+            if not self._black_warned:
+                self._black_warned = True
+                self.on_status("warning", "Снимок экрана чёрный. Переключите игру в режим «Оконный без рамки» "
+                                          "(Borderless) — в полноэкранном режиме Windows не даёт снимать игру.")
+            return 0
+        if self._black_warned:
+            self._black_warned = False
+            self.on_status("ready", "Экран снова виден")
+        thumb = thumbnail(frame.bgr)
+        area = (frame.left, frame.top, frame.bgr.shape[1], frame.bgr.shape[0])
+        if not force:
+            if area == self._last_area and not changed(self._last_thumb, thumb):
+                return 0
+            # Экран меняется: сразу убираем плашки, под которыми текст исчез или сменился.
+            if self._last_result and self._last_result.blocks and area == self._last_area \
+                    and self._last_thumb is not None:
+                gone = set(stale_blocks(self._last_result.blocks, area, self._last_thumb, thumb))
+                if gone:
+                    keep = [b for i, b in enumerate(self._last_result.blocks) if i not in gone]
+                    self._last_result = Result(keep, self._last_result.monitor, self._last_result.area)
+                    self.on_result(self._last_result, "partial")
+            # Ждём, пока картинка устоится (анимация, прокрутка): переснимаем через 150 мс.
+            if unstable < 3:
+                time.sleep(0.15)
+                frame2 = self._grab(grabber)
+                thumb2 = thumbnail(frame2.bgr)
+                if changed(thumb, thumb2):
+                    return unstable + 1
+                frame, thumb = frame2, thumb2
+        self.busy = True
+        try:
+            res = self.engine.process(frame, self.spec.min_score)
+        finally:
+            self.busy = False
+        self._last_thumb, self._last_area, self._last_result = thumb, area, res
+        log.debug("кадр: OCR %d мс, перевод %d мс, абзацев %d", res.ocr_ms, res.mt_ms, len(res.blocks))
+        self.on_result(res, "full")
+        return 0
+
+
+def _default_grabber():
+    from screen_translator.core.capture import Grabber
+    return Grabber()

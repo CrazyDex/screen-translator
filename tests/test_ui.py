@@ -1,0 +1,93 @@
+"""Окна и оверлей без экрана (Qt offscreen)."""
+import os
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+def test_fit_block_single_line_widens_without_wrap(qapp):
+    from PySide6.QtCore import QRectF
+
+    from screen_translator.ui.overlay import fit_block
+    plan = fit_block("Защита в ближнем бою + 15", QRectF(100, 100, 120, 22), 22, 1.0, QRectF(0, 0, 1920, 1080), True)
+    assert not plan.wrap and plan.rect.width() >= 120 and plan.rect.left() >= 0
+
+
+def test_fit_block_paragraph_grows_down_within_screen(qapp):
+    from PySide6.QtCore import QRectF
+
+    from screen_translator.ui.overlay import fit_block
+    text = "Очень длинный русский текст, " * 20
+    plan = fit_block(text, QRectF(10, 1000, 300, 40), 20, 1.0, QRectF(0, 0, 1920, 1080), False)
+    assert plan.rect.bottom() <= 1080 and plan.rect.height() > 40
+
+
+def test_overlay_paints_both_modes(qapp):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QImage
+
+    from screen_translator.core.capture import Monitor
+    from screen_translator.core.engine import Result
+    from screen_translator.core.layout import Block, Line
+    from screen_translator.ui.overlay import Overlay
+    ov = Overlay()
+    ov.resize(800, 600)
+    b = Block([Line("Hello there, this is a long sentence.", (100, 100, 400, 120))], "Привет, это длинное предложение.",
+              (30, 30, 30), (230, 230, 230))
+    for mode in ("over", "subs"):
+        ov.display = mode
+        ov.result = Result([b], Monitor(1, 0, 0, 800, 600), (0, 0, 800, 600))
+        img = QImage(800, 600, QImage.Format_ARGB32_Premultiplied)
+        img.fill(0)
+        ov.render(img, QPoint(0, 0))
+        painted = sum(1 for y in range(0, 600, 4) for x in range(0, 800, 4) if img.pixelColor(x, y).alpha() > 0)
+        assert painted > 20, mode
+
+
+def test_settings_window_builds(qapp, monkeypatch):
+    from PySide6.QtCore import QObject, Signal
+
+    from screen_translator import config, paths
+    from screen_translator.core import glossary as G
+    from screen_translator.ui.settings_window import SettingsWindow
+
+    class Ctl(QObject):
+        status_changed = Signal(str, str)
+        running_changed = Signal(bool)
+        update_state = Signal(str, str, int)
+        settings_replaced = Signal()
+
+        def __init__(self):
+            super().__init__()
+            self.settings = config.Settings()
+            self.running = False
+            self.last_status = ("ready", "Готов")
+            self.glossary_files = G.available(paths.builtin_glossaries_dir(), paths.user_glossary_file())
+            self.applied = []
+
+        def apply_settings(self, keys):
+            self.applied.append(keys)
+
+        def __getattr__(self, name):  # остальные действия не нужны
+            return lambda *a, **k: None
+
+    ctl = Ctl()
+    w = SettingsWindow(ctl)
+    w.mode_manual.setChecked(True)
+    assert ctl.settings.mode == "manual" and {"mode"} in ctl.applied
+    w.disp_subs.setChecked(True)
+    assert ctl.settings.display == "subs"
+    w.gl_checks["battle_brothers"].setChecked(False)
+    assert ctl.settings.glossaries["battle_brothers"] is False
+    ctl.status_changed.emit("error", "Ошибка")
+    assert "Ошибка" in w.status.text()
+    ctl.settings = config.Settings()
+    w.reload_from_settings()
+    assert w.mode_auto.isChecked()

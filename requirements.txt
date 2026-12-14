@@ -1,0 +1,11 @@
+# Запуск из исходников (Linux/Windows). Для Windows с видеокартой вместо onnxruntime — onnxruntime-directml.
+PySide6-Essentials>=6.7
+ctranslate2>=4.5,<5
+sentencepiece>=0.2
+rapidocr>=3.4,<4
+onnxruntime>=1.20
+numpy>=1.26
+pillow>=10
+mss>=9
+certifi
+pytest

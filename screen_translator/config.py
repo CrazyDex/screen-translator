@@ -1,0 +1,131 @@
+"""Настройки программы: JSON в папке данных пользователя. Битый файл не роняет программу."""
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+
+from screen_translator import paths
+
+log = logging.getLogger(__name__)
+
+MODES = ("auto", "manual")
+AREAS = ("screen", "region")
+DISPLAYS = ("over", "subs")
+THEMES = ("system", "dark", "light")
+SUBS_POSITIONS = ("bottom", "top")
+GPU_CHOICES = ("auto", "on", "off")
+
+
+@dataclass
+class Settings:
+    # Как запускать перевод
+    mode: str = "auto"                 # auto — сам каждые interval_ms; manual — по горячей клавише
+    interval_ms: int = 700
+    area: str = "screen"               # screen — весь монитор; region — выделенная область
+    region: list[int] | None = None    # [x, y, w, h] в пикселях монитора
+    monitor: int = 1                   # номер монитора, как в Windows: 1 — основной
+    translate_on_start: bool = True    # начать переводить сразу после запуска
+    manual_hide_s: int = 0             # ручной режим: спрятать перевод через N секунд (0 — до следующего нажатия)
+
+    # Как показывать
+    display: str = "over"              # over — поверх оригинала; subs — полосой субтитров
+    font_scale: float = 1.0
+    plate_opacity: float = 0.96        # непрозрачность плашки под переводом
+    subs_position: str = "bottom"
+    subs_font_size: int = 24
+    subs_max_lines: int = 10
+    subs_short_labels: bool = False    # показывать в субтитрах и короткие подписи (кнопки, характеристики)
+    exclude_from_capture: bool = True  # окно перевода не попадает в захват экрана (иначе мигает при снимке)
+
+    # Горячие клавиши
+    hk_translate: str = "Ctrl+Alt+T"
+    hk_toggle_auto: str = "Ctrl+Alt+A"
+    hk_region: str = "Ctrl+Alt+R"
+    hk_hide: str = "Ctrl+Alt+H"
+    hk_display: str = "Ctrl+Alt+M"
+
+    # Перевод и словари
+    glossaries: dict[str, bool] = field(default_factory=lambda: {"general": True, "battle_brothers": True})
+    gpu: str = "auto"                  # видеокарта для распознавания и перевода: auto / on / off
+    cpu_threads: int = 0               # 0 — подобрать самому (половина ядер, чтобы игре хватило)
+    min_confidence: float = 0.6        # строки, в которых распознавание не уверено, не переводим
+
+    # Программа
+    theme: str = "system"
+    autostart: bool = False
+    check_updates: bool = True
+    first_run_done: bool = False
+
+    def normalized(self) -> "Settings":
+        """Подрезает значения до допустимых, чтобы ручная правка файла не ломала программу."""
+        def pick(v, allowed, default):
+            return v if v in allowed else default
+
+        d = Settings()
+        self.mode = pick(self.mode, MODES, d.mode)
+        self.area = pick(self.area, AREAS, d.area)
+        self.display = pick(self.display, DISPLAYS, d.display)
+        self.theme = pick(self.theme, THEMES, d.theme)
+        self.subs_position = pick(self.subs_position, SUBS_POSITIONS, d.subs_position)
+        self.gpu = pick(self.gpu, GPU_CHOICES, d.gpu)
+        self.interval_ms = int(min(5000, max(300, _num(self.interval_ms, d.interval_ms))))
+        self.manual_hide_s = int(min(120, max(0, _num(self.manual_hide_s, 0))))
+        self.font_scale = float(min(2.5, max(0.5, _num(self.font_scale, 1.0))))
+        self.plate_opacity = float(min(1.0, max(0.3, _num(self.plate_opacity, d.plate_opacity))))
+        self.subs_font_size = int(min(60, max(10, _num(self.subs_font_size, d.subs_font_size))))
+        self.subs_max_lines = int(min(20, max(1, _num(self.subs_max_lines, d.subs_max_lines))))
+        self.monitor = int(max(1, _num(self.monitor, 1)))
+        self.cpu_threads = int(min(64, max(0, _num(self.cpu_threads, 0))))
+        self.min_confidence = float(min(0.95, max(0.0, _num(self.min_confidence, d.min_confidence))))
+        if self.region is not None:
+            try:
+                r = [int(v) for v in self.region]
+                self.region = r if len(r) == 4 and r[2] >= 8 and r[3] >= 8 else None
+            except (TypeError, ValueError):
+                self.region = None
+        if not isinstance(self.glossaries, dict):
+            self.glossaries = dict(d.glossaries)
+        for k in ("hk_translate", "hk_toggle_auto", "hk_region", "hk_hide", "hk_display"):
+            if not isinstance(getattr(self, k), str):
+                setattr(self, k, getattr(d, k))
+        return self
+
+
+def _num(v, default):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def load(path: Path | None = None) -> Settings:
+    path = path or paths.settings_file()
+    if not path.exists():
+        return Settings()
+    try:
+        raw = json.loads(path.read_text("utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("не объект")
+    except (OSError, ValueError) as e:
+        log.warning("Настройки не прочитались (%s), беру стандартные; старый файл → .bad", e)
+        try:
+            shutil.copy2(path, path.with_suffix(".bad"))
+        except OSError:
+            pass
+        return Settings()
+    known = {f.name for f in fields(Settings)}
+    s = Settings(**{k: v for k, v in raw.items() if k in known})
+    if isinstance(s.glossaries, dict):  # новые встроенные словари включены по умолчанию
+        s.glossaries = {**Settings().glossaries, **s.glossaries}
+    return s.normalized()
+
+
+def save(s: Settings, path: Path | None = None) -> None:
+    path = path or paths.settings_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(asdict(s.normalized()), ensure_ascii=False, indent=2), "utf-8")
+    tmp.replace(path)

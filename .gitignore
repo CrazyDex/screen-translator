@@ -5,3 +5,11 @@ shots/
 models/
 prototype/mt/previews/
 prototype/mt/results-*.json
+build/
+dist/
+dist-next/
+out/
+upd/
+packaging/version_info.txt
+*.egg-info/
+.pytest_cache/
