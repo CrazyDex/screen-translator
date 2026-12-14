@@ -60,6 +60,13 @@ class SettingsWindow(QWidget):
         self.tabs.addTab(self._tab_glossary(), "Словари")
         self.tabs.addTab(self._scroll(self._tab_app()), "Программа")
         root.addWidget(self.tabs, 1)
+        # Колесо мыши над ползунком, числом или списком не меняет настройку, а прокручивает страницу:
+        # иначе, листая настройки, легко случайно сбить значение.
+        from PySide6.QtWidgets import QAbstractSpinBox
+        for cls in (QSlider, QAbstractSpinBox, QComboBox):
+            for wdg in self.findChildren(cls):
+                wdg.installEventFilter(self)
+                wdg.setFocusPolicy(Qt.StrongFocus)
         self._loading = False
         self.refresh_running(ctl.running)
         ctl.status_changed.connect(self.on_status)
@@ -75,6 +82,18 @@ class SettingsWindow(QWidget):
         QShortcut(QKeySequence("F1"), self, ctl.show_help)
         for i in range(self.tabs.count()):
             QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self, lambda i=i: self.tabs.setCurrentIndex(i))
+
+    def eventFilter(self, obj, ev):  # noqa: N802
+        from PySide6.QtCore import QEvent
+        from PySide6.QtWidgets import QAbstractScrollArea, QApplication
+        if ev.type() == QEvent.Wheel:
+            p = obj.parentWidget()
+            while p is not None and not isinstance(p, QAbstractScrollArea):
+                p = p.parentWidget()
+            if p is not None:
+                QApplication.sendEvent(p.verticalScrollBar(), ev)
+            return True
+        return super().eventFilter(obj, ev)
 
     # ---------- общий вид ----------
     def _scroll(self, w: QWidget) -> QScrollArea:

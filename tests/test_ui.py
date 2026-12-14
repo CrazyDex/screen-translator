@@ -101,5 +101,15 @@ def test_settings_window_builds(qapp, monkeypatch):
     assert w.mode_auto.isChecked()
     ctl.cuda_state.emit("downloading", "Скачиваю… 40 %", 40)
     assert w.cuda_bar.value() == 40 and not w.cuda_btn.isVisibleTo(w)
+    # Колесо мыши над ползунком не меняет настройку.
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtWidgets import QApplication
+    from PySide6.QtGui import QWheelEvent
+    before = w.interval.value()
+    ev = QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, 120), Qt.NoButton, Qt.NoModifier,
+                     Qt.NoScrollPhase, False)
+    QApplication.sendEvent(w.interval, ev)
+    assert w.interval.value() == before
     ctl.ai_state.emit("downloading", "Скачиваю модель ИИ… 10 %", 10)
     assert w.ai_bar.value() == 10 and not w.ai_btn.isVisibleTo(w)
+
