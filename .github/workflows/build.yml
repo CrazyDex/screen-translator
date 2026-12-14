@@ -94,7 +94,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG=$(gh api repos/ggml-org/llama.cpp/releases/latest --jq .tag_name)
-          ASSET=$(gh api repos/ggml-org/llama.cpp/releases/tags/$TAG --jq '.assets[].name' | grep -E '^llama-.*-bin-win-vulkan-x64\.zip$' | head -1)
+          gh api repos/ggml-org/llama.cpp/releases/tags/$TAG --jq '.assets[].name' > /tmp/assets.txt
+          ASSET=$(grep -iE 'win.*vulkan.*x64.*\.zip$' /tmp/assets.txt | grep -viE 'cudart' | head -1 || true)
+          if [ -z "$ASSET" ]; then echo "::error::нет сборки Vulkan в $TAG: $(grep -i win /tmp/assets.txt | tr '\n' ' ')"; exit 1; fi
           echo "::notice::llama.cpp $TAG ($ASSET)"
           gh release download "$TAG" --repo ggml-org/llama.cpp --pattern "$ASSET" --dir /tmp/llama
           mkdir -p dist/ScreenTranslator/llm
