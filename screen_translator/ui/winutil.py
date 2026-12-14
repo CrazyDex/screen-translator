@@ -72,6 +72,42 @@ def window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
     return r.left, r.top, r.right, r.bottom
 
 
+def foreground_info(overlay_hwnd: int = 0) -> dict | None:
+    """Что сейчас на переднем плане — для журнала: окно, его стиль, на весь ли экран, выше ли наш перевод."""
+    if not IS_WIN:
+        return None
+    try:
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        fg = user32.GetForegroundWindow()
+        if not fg:
+            return None
+        cls = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(fg, cls, 256)
+        title = ctypes.create_unicode_buffer(256)
+        user32.GetWindowTextW(fg, title, 256)
+        ex = user32.GetWindowLongPtrW(fg, GWL_EXSTYLE)
+        style = user32.GetWindowLongPtrW(fg, -16)
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
+        above = None
+        if overlay_hwnd:
+            # Идём от окна переднего плана вверх по z-порядку: встретили своё окно — перевод выше игры.
+            user32.GetWindow.restype = wintypes.HWND
+            user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+            h, above, n = fg, False, 0
+            while h and n < 5000:
+                h = user32.GetWindow(h, 3)  # GW_HWNDPREV
+                n += 1
+                if h and int(h) == int(overlay_hwnd):
+                    above = True
+                    break
+        return {"hwnd": int(fg), "class": cls.value, "title": title.value[:60], "pid": pid.value,
+                "topmost": bool(ex & WS_EX_TOPMOST), "popup": bool(style & 0x80000000),
+                "rect": window_rect(int(fg)), "overlay_above": above}
+    except Exception as e:  # только для журнала
+        return {"error": str(e)}
+
+
 # --- автозапуск через HKCU\...\Run ---
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _RUN_NAME = "ScreenTranslator"

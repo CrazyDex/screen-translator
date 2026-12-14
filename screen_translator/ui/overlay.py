@@ -80,7 +80,7 @@ class Overlay(QWidget):
         self._origin = (0, 0)           # физические координаты левого верхнего угла экрана
         self._topmost = QTimer(self)
         self._topmost.timeout.connect(self._keep_on_top)
-        self._topmost.start(2000)
+        self._topmost.start(300)  # игры в режиме «без рамки» часто сами встают поверх всех — возвращаемся наверх
 
     # --- окно ---
     def place_on(self, mon: Monitor | None) -> None:
@@ -125,6 +125,8 @@ class Overlay(QWidget):
         if res and res.blocks and not self.user_hidden:
             if not self.isVisible():
                 self.show()
+            else:
+                winutil.raise_topmost(int(self.winId()))
         self.update()
 
     def clear(self) -> None:

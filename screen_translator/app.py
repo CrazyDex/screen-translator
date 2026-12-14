@@ -221,6 +221,10 @@ def run_gui(args) -> int:
             self._own_timer = QTimer(self)
             self._own_timer.timeout.connect(self._update_own_rects)
             self._own_timer.start(200)
+            self._fg_last = None
+            self._fg_timer = QTimer(self)
+            self._fg_timer.timeout.connect(self._log_foreground)
+            self._fg_timer.start(1000)
             self._build_tray()
             self.hotkeys = HotkeyManager(lambda name: self.bridge.hotkey.emit(name),
                                          lambda msg: self.bridge.hotkey_error.emit(msg))
@@ -269,6 +273,18 @@ def run_gui(args) -> int:
                     r = (int(g.left() * k), int(g.top() * k), int((g.right() + 1) * k), int((g.bottom() + 1) * k))
                 rects.append(r)
             self._own_rects = rects
+
+        def _log_foreground(self) -> None:
+            """Журнал для разбора «перевод пропадает, когда активна игра»: какое окно впереди и выше ли перевод."""
+            if not winutil.IS_WIN or not self.overlay.isVisible():
+                return
+            info = winutil.foreground_info(int(self.overlay.winId()))
+            if not info:
+                return
+            key = (info.get("hwnd"), info.get("topmost"), info.get("overlay_above"))
+            if key != self._fg_last:
+                self._fg_last = key
+                log.info("передний план: %s", info)
 
         def _before_capture(self) -> None:
             # Если окно перевода нельзя исключить из снимка (старая Windows или выключено в настройках),

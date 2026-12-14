@@ -1,4 +1,8 @@
-"""Глобальные горячие клавиши Windows (RegisterHotKey): работают, даже когда активна игра.
+"""Глобальные горячие клавиши Windows: работают, даже когда активна игра.
+
+Основной способ — низкоуровневый перехват клавиатуры (WH_KEYBOARD_LL): сочетание ловится раньше всех
+и «съедается», поэтому игра не получает букву (RegisterHotKey этого не умеет: игры, читающие клавиатуру
+через DirectInput / Raw Input, видели «T» из Ctrl+Alt+T). Если перехват не поставился — RegisterHotKey.
 
 Отдельный поток со своей очередью сообщений; нажатия передаются колбэком (из этого потока).
 На других системах глобальные клавиши не поддерживаются — работает меню в трее.
@@ -97,10 +101,65 @@ class HotkeyManager:
         import ctypes
         from ctypes import wintypes
 
-        user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+        user32, kernel32 = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("kernel32")
         self._tid = kernel32.GetCurrentThreadId()
         msg = wintypes.MSG()
         user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)  # создать очередь сообщений потока
+
+        LRESULT = ctypes.c_ssize_t
+
+        class KBD(ctypes.Structure):
+            _fields_ = [("vkCode", wintypes.DWORD), ("scanCode", wintypes.DWORD), ("flags", wintypes.DWORD),
+                        ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+        HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+        user32.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+        user32.CallNextHookEx.restype = LRESULT
+        user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
+        user32.SetWindowsHookExW.restype = wintypes.HHOOK
+        user32.GetAsyncKeyState.restype = ctypes.c_short
+        kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+
+        table: dict[tuple[int, int], str] = {}
+        down: set[int] = set()
+
+        def mods_now() -> int:
+            m = 0
+            if user32.GetAsyncKeyState(0x11) & 0x8000:
+                m |= MOD_CONTROL
+            if user32.GetAsyncKeyState(0x12) & 0x8000:
+                m |= MOD_ALT
+            if user32.GetAsyncKeyState(0x10) & 0x8000:
+                m |= MOD_SHIFT
+            if (user32.GetAsyncKeyState(0x5B) | user32.GetAsyncKeyState(0x5C)) & 0x8000:
+                m |= MOD_WIN
+            return m
+
+        def proc(code, wparam, lparam):
+            try:
+                if code == 0 and table:
+                    kb = ctypes.cast(lparam, ctypes.POINTER(KBD)).contents
+                    vk = kb.vkCode
+                    if wparam in (0x100, 0x104):        # WM_KEYDOWN, WM_SYSKEYDOWN
+                        if vk in down:
+                            return 1                     # автоповтор зажатой клавиши — тоже не пускаем в игру
+                        name = table.get((mods_now(), vk))
+                        if name:
+                            down.add(vk)
+                            self._fire(name)
+                            return 1
+                    elif wparam in (0x101, 0x105) and vk in down:  # отпускание той же клавиши
+                        down.discard(vk)
+                        return 1
+            except Exception:
+                log.exception("перехват клавиатуры")
+            return user32.CallNextHookEx(None, code, wparam, lparam)
+
+        self._proc = HOOKPROC(proc)  # держим ссылку, иначе сборщик мусора удалит колбэк
+        hook = user32.SetWindowsHookExW(13, self._proc, kernel32.GetModuleHandleW(None), 0)
+        self.mode = "hook" if hook else "register"
+        if not hook:
+            log.warning("перехват клавиатуры не поставился (%s), использую RegisterHotKey", ctypes.get_last_error())
         self._ready.set()
         ids: dict[int, str] = {}
 
@@ -108,32 +167,44 @@ class HotkeyManager:
             for i in list(ids):
                 user32.UnregisterHotKey(None, i)
             ids.clear()
+            table.clear()
             self.failed = []
             with self._lock:
                 wanted = dict(self._wanted)
+            bad = []
             for n, (name, seq) in enumerate(wanted.items(), start=1):
                 p = parse(seq)
                 if not p:
                     if seq:
-                        self.failed.append(f"{seq} (не понял сочетание)")
+                        bad.append(f"{seq} (не понял сочетание)")
                     continue
                 mods, vk = p
-                if user32.RegisterHotKey(None, n, mods | MOD_NOREPEAT, vk):
+                if hook:
+                    if not mods:
+                        bad.append(f"{seq} (нужен Ctrl, Alt, Shift или Win)")
+                        continue
+                    table[(mods, vk)] = name
+                elif user32.RegisterHotKey(None, n, mods | MOD_NOREPEAT, vk):
                     ids[n] = name
                 else:
-                    self.failed.append(seq)
-            if self.failed:
-                self.on_error("Эти горячие клавиши уже заняты другой программой: " + ", ".join(self.failed)
-                              + ". Выберите другие в настройках.")
+                    bad.append(seq)
+            self.failed = bad
+            if bad:
+                self.on_error("Эти горячие клавиши не работают: " + ", ".join(bad) + ". Выберите другие в настройках.")
 
         register()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             if msg.message == WM_HOTKEY and msg.wParam in ids:
-                try:
-                    self.on_press(ids[msg.wParam])
-                except Exception:
-                    log.exception("Ошибка обработчика горячей клавиши")
+                self._fire(ids[msg.wParam])
             elif msg.message == WM_APP + 1:
                 register()
         for i in ids:
             user32.UnregisterHotKey(None, i)
+        if hook:
+            user32.UnhookWindowsHookEx(hook)
+
+    def _fire(self, name: str) -> None:
+        try:
+            self.on_press(name)
+        except Exception:
+            log.exception("Ошибка обработчика горячей клавиши")
