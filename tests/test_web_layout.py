@@ -94,3 +94,10 @@ def test_single_line_stays_left_and_respects_neighbour(qapp):
     assert plan.rect.left() == 360  # текст начинается там же, где оригинал
     plan = fit_block("Искусство", QRectF(822, 89, 30, 25), 25, 1.0, bounds, True, px=15, right=865)
     assert plan.font.pixelSize() < 15  # уменьшили, чтобы не залезть на соседний пункт меню
+
+
+def test_bad_word_boxes_do_not_split_line():
+    # рамки слов сжаты к началу строки (так бывает с DirectML) — строку не режем
+    ln = Line("Sport Business Technology Health", (482, 89, 1740, 114))
+    words = [W("Sport", 482, 500), W("Business", 536, 560), W("Technology", 605, 640), W("Health", 697, 720)]
+    assert split_wide_gaps(ln, words) == [ln]
