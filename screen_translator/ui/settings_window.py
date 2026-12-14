@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence
+from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFormLayout, QGroupBox,
                                QHBoxLayout, QHeaderView, QKeySequenceEdit, QLabel, QLineEdit, QMessageBox,
                                QProgressBar, QPushButton, QRadioButton, QScrollArea, QSlider, QSpinBox,
@@ -66,8 +66,15 @@ class SettingsWindow(QWidget):
         ctl.running_changed.connect(self.refresh_running)
         ctl.update_state.connect(self.on_update_state)
         ctl.settings_replaced.connect(self.reload_from_settings)
+        ctl.cuda_state.connect(self.on_cuda_state)
         if ctl.last_status:
             self.on_status(*ctl.last_status)
+        # Привычные клавиши: Ctrl+W / Esc — спрятать окно, F1 — справка, Ctrl+1…5 — вкладки.
+        QShortcut(QKeySequence("Ctrl+W"), self, self.close)
+        QShortcut(QKeySequence("Esc"), self, self.close)
+        QShortcut(QKeySequence("F1"), self, ctl.show_help)
+        for i in range(self.tabs.count()):
+            QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self, lambda i=i: self.tabs.setCurrentIndex(i))
 
     # ---------- общий вид ----------
     def _scroll(self, w: QWidget) -> QScrollArea:
@@ -600,6 +607,19 @@ class SettingsWindow(QWidget):
         f.addRow("Уверенность распознавания:", self._pair(self.conf, self.conf_lbl))
         self.dev_lbl = muted("")
         f.addRow(self.dev_lbl)
+        row = QHBoxLayout()
+        self.cuda_btn = tip(QPushButton("Скачать ускорение для NVIDIA (≈415 МБ)"),
+                            "Перевод на видеокарте NVIDIA в несколько раз быстрее, но для него нужна библиотека\n"
+                            "NVIDIA cuBLAS. Её скачают один раз с официального сервера пакетов и проверят.")
+        self.cuda_btn.clicked.connect(self.ctl.install_cuda)
+        self.cuda_lbl = muted("")
+        row.addWidget(self.cuda_btn)
+        row.addWidget(self.cuda_lbl, 1)
+        f.addRow(row)
+        self.cuda_bar = QProgressBar()
+        self.cuda_bar.hide()
+        f.addRow(self.cuda_bar)
+        self.on_cuda_state(*self.ctl.cuda_state_now())
         v.addWidget(g)
 
         g = QGroupBox("Если что-то не так")
@@ -627,6 +647,16 @@ class SettingsWindow(QWidget):
         self.upd_install.setVisible(state == "available")
         self.upd_install.setEnabled(state == "available")
         self.upd_btn.setEnabled(state not in ("checking", "downloading", "installing"))
+
+    def on_cuda_state(self, state: str, text: str, progress: int = 0) -> None:
+        """state: hidden (нет NVIDIA) / available / downloading / installed / error."""
+        self.cuda_btn.setVisible(state in ("available", "error"))
+        self.cuda_btn.setEnabled(state in ("available", "error"))
+        self.cuda_lbl.setText(text)
+        self.cuda_lbl.setVisible(state != "hidden")
+        self.cuda_bar.setVisible(state == "downloading")
+        if state == "downloading":
+            self.cuda_bar.setValue(progress)
 
     def set_devices_text(self, text: str) -> None:
         self.dev_lbl.setText(text)

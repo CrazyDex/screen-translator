@@ -24,7 +24,7 @@ def test_builtin_glossaries_load_and_are_valid():
 def test_exact_lookup_with_numbers_and_case():
     g = bb()
     assert g.lookup("Melee Defense + 15") == "Защита в ближнем бою + 15"
-    assert g.lookup("Ranged Defense + 25") == "Защита от стрел + 25"
+    assert g.lookup("Ranged Defense + 25") == "Защита от дальних атак + 25"
     assert g.lookup("Maximum Fatigue -16") == "Макс. усталость -16"
     assert g.lookup("Worth 200") == "Стоимость 200"
     assert g.lookup("KITE SHIELD") == "КАПЛЕВИДНЫЙ ЩИТ"

@@ -138,12 +138,14 @@ def run_gui(args) -> int:
         capture_hide = Signal(bool, object)
         call_done = Signal(object, object)
         update = Signal(str, str, int)
+        cuda = Signal(str, str, int)
 
     class Controller(QObject):
         status_changed = Signal(str, str)
         running_changed = Signal(bool)
         update_state = Signal(str, str, int)
         settings_replaced = Signal()
+        cuda_state = Signal(str, str, int)
 
         def __init__(self):
             super().__init__()
@@ -158,6 +160,9 @@ def run_gui(args) -> int:
             self.bridge.capture_hide.connect(self._on_capture_hide)
             self.bridge.call_done.connect(lambda cb, val: cb(val))
             self.bridge.update.connect(self._on_update)
+            self.bridge.cuda.connect(self._on_cuda)
+            self._cuda_busy = False
+            self._nvidia = None
             self.glossary_files = G.available(paths.builtin_glossaries_dir(), paths.user_glossary_file())
             self.overlay = Overlay()
             self._apply_overlay_settings()
@@ -637,6 +642,47 @@ def run_gui(args) -> int:
                 self.notify(f"Не удалось запустить установщик: {e}", error=True)
                 return
             self.quit()
+
+        # ----- ускорение NVIDIA -----
+        def cuda_state_now(self) -> tuple[str, str, int]:
+            from screen_translator import cuda_setup
+            if sys.platform != "win32":
+                return "hidden", "", 0
+            if self._cuda_busy:
+                return "downloading", "Скачиваю библиотеку NVIDIA…", 0
+            if cuda_setup.installed():
+                return "installed", "Библиотека NVIDIA установлена: перевод может идти на видеокарте.", 0
+            if self._nvidia is None:
+                self._nvidia = cuda_setup.nvidia_present()
+            if not self._nvidia:
+                return "hidden", "", 0
+            return "available", "Найдена видеокарта NVIDIA: можно ускорить перевод.", 0
+
+        def install_cuda(self) -> None:
+            from screen_translator import cuda_setup
+            if self._cuda_busy:
+                return
+            self._cuda_busy = True
+            self.cuda_state.emit("downloading", "Скачиваю библиотеку NVIDIA…", 0)
+
+            def job():
+                try:
+                    cuda_setup.install(lambda pct: self.bridge.cuda.emit("downloading", f"Скачиваю библиотеку NVIDIA… {pct} %", pct))
+                except Exception as e:  # noqa: BLE001
+                    log.exception("cuBLAS")
+                    self.bridge.cuda.emit("error", str(e), 0)
+                    return
+                self.bridge.cuda.emit("installed", "Готово. Перезапускаю перевод на видеокарте…", 100)
+            threading.Thread(target=job, daemon=True, name="cuda-download").start()
+
+        def _on_cuda(self, state: str, text: str, pct: int) -> None:
+            if state in ("installed", "error"):
+                self._cuda_busy = False
+            if state == "installed":
+                self.start_worker()
+            elif state == "error":
+                self.notify(text, error=True)
+            self.cuda_state.emit(state, text, pct)
 
         # ----- выход -----
         def quit(self) -> None:

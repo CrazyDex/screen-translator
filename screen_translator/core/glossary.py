@@ -67,6 +67,8 @@ class GlossaryFile:
     terms: dict[str, str] = field(default_factory=dict)
     inline: dict[str, str] = field(default_factory=dict)
     fixes: dict[str, str] = field(default_factory=dict)
+    inline_cs: dict[str, str] = field(default_factory=dict)   # как inline, но только при точном регистре (Knock Out)
+    rewrite: dict[str, str] = field(default_factory=dict)     # английский термин → английский пересказ для модели
     inline_phrases: bool = True        # менять термины из 2+ слов и внутри предложений
     exact_only: list[str] = field(default_factory=list)  # фразы, которые менять только целиком
     path: Path | None = None
@@ -85,7 +87,8 @@ class GlossaryFile:
 
         return cls(id=str(raw.get("id") or Path(path).stem), name=str(raw.get("name") or Path(path).stem),
                    description=str(raw.get("description") or ""), terms=strmap("terms"),
-                   inline=strmap("inline"), fixes=strmap("fixes"),
+                   inline=strmap("inline"), fixes=strmap("fixes"), inline_cs=strmap("inline_cs"),
+                   rewrite=strmap("rewrite"),
                    inline_phrases=bool(raw.get("inline_phrases", True)),
                    exact_only=[str(x) for x in raw.get("exact_only") or []], path=Path(path))
 
@@ -94,7 +97,8 @@ class GlossaryFile:
         path.parent.mkdir(parents=True, exist_ok=True)
         data = {"id": self.id, "name": self.name, "description": self.description,
                 "terms": dict(sorted(self.terms.items(), key=lambda kv: kv[0].casefold())),
-                "inline": self.inline, "fixes": self.fixes, "inline_phrases": self.inline_phrases,
+                "inline": self.inline, "inline_cs": self.inline_cs, "rewrite": self.rewrite,
+                "fixes": self.fixes, "inline_phrases": self.inline_phrases,
                 "exact_only": self.exact_only}
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
@@ -108,6 +112,8 @@ class Glossary:
         self.files = list(files or [])
         self.exact: dict[str, str] = {}
         inline: dict[str, tuple[str, str]] = {}
+        inline_cs: dict[str, str] = {}
+        rewrite: dict[str, str] = {}
         self.fixes: list[tuple[str, str]] = []
         for f in self.files:
             skip = {norm(x) for x in f.exact_only}
@@ -118,6 +124,10 @@ class Glossary:
             for k, v in f.inline.items():
                 self.exact.setdefault(norm(k), v)
                 inline[norm(k)] = (k, v)
+            for k, v in f.inline_cs.items():
+                self.exact.setdefault(norm(k), v)
+                inline_cs[k] = v
+            rewrite.update(f.rewrite)
             self.fixes += list(f.fixes.items())
         # Длинные термины — первыми: «Ancient Honor Guard» раньше, чем «Honor Guard».
         self._inline = sorted(inline.values(), key=lambda kv: -len(kv[0]))
@@ -127,8 +137,18 @@ class Glossary:
             # Артикль перед термином забираем в метку: в русском его нет, а «the <1>» модель портит.
             self._inline_re = re.compile(rf"(?:\b(?:the|a|an)\s+)?(?<![\w'-])(?P<t>{alts})(?![\w-])", re.IGNORECASE)
             self._inline_map = {norm(k): v for k, v in self._inline}
+        self._cs_map = inline_cs
+        self._cs_re = None
+        if inline_cs:
+            alts = "|".join(_term_pattern(k) for k in sorted(inline_cs, key=len, reverse=True))
+            self._cs_re = re.compile(rf"(?:\b(?:[Tt]he|[Aa]n?)\s+)?(?<![\w'-])(?P<t>{alts})(?![\w-])")
+        # Пересказ для модели: «Melee Defense» → «defense in close combat», и модель сама ставит
+        # русский термин в нужный падеж («увеличивает вашу защиту в ближнем бою»).
+        self._rewrite = [(re.compile(rf"(?<![\w'-]){_term_pattern(k)}(?![\w-])"), v)
+                         for k, v in sorted(rewrite.items(), key=lambda kv: -len(kv[0]))]
         self.fixes.sort(key=lambda kv: -len(kv[0]))
-        self.version = hashlib.sha1(json.dumps([self.exact, self._inline, self.fixes], ensure_ascii=False,
+        self.version = hashlib.sha1(json.dumps([self.exact, self._inline, sorted(inline_cs.items()),
+                                                sorted(rewrite.items()), self.fixes], ensure_ascii=False,
                                                sort_keys=True).encode()).hexdigest()[:12]
 
     def __len__(self) -> int:
@@ -156,8 +176,6 @@ class Glossary:
     # 2. Термины внутри предложения
     def protect(self, sentence: str) -> tuple[str, list[tuple[str, str]]]:
         """Термины → метки <1>, <2>… Возвращает текст с метками и список (оригинал, перевод) по номерам."""
-        if not self._inline_re:
-            return sentence, []
         found: list[tuple[str, str]] = []
 
         def sub(m: re.Match) -> str:
@@ -165,7 +183,22 @@ class Glossary:
             found.append((src, match_case(src, self._inline_map[norm(src)])))
             return f"<{len(found)}>"
 
-        return self._inline_re.sub(sub, sentence), found
+        def sub_cs(m: re.Match) -> str:
+            src = m.group("t")
+            found.append((src, self._cs_map.get(src) or self._cs_map[" ".join(src.split())]))
+            return f"<{len(found)}>"
+
+        text = self._inline_re.sub(sub, sentence) if self._inline_re else sentence
+        if self._cs_re:
+            text = self._cs_re.sub(sub_cs, text)
+        for rx, repl in self._rewrite:
+            text = rx.sub(repl, text)
+        return text, found
+
+    def rewrite_only(self, sentence: str) -> str:
+        for rx, repl in self._rewrite:
+            sentence = rx.sub(repl, sentence)
+        return sentence
 
     @staticmethod
     def restore(translation: str, found: list[tuple[str, str]]) -> str | None:

@@ -50,6 +50,7 @@ class Worker(threading.Thread):
         self._last_result: Result | None = None
         self._last_area = None
         self._black_warned = False
+        self._saved_at = time.monotonic()
         self.busy = False
 
     # --- команды из интерфейса ---
@@ -196,6 +197,9 @@ class Worker(threading.Thread):
         finally:
             self.busy = False
         self._last_thumb, self._last_area, self._last_result = thumb, area, res
+        if time.monotonic() - self._saved_at > 300:  # память переводов — на диск раз в 5 минут
+            self._saved_at = time.monotonic()
+            self.engine.translator.save_cache()
         log.debug("кадр: OCR %d мс, перевод %d мс, абзацев %d", res.ocr_ms, res.mt_ms, len(res.blocks))
         self.on_result(res, "full")
         return 0

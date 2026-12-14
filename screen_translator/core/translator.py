@@ -280,8 +280,9 @@ class Translator:
                 else:
                     result[i] = done
             if retry:
-                for i, tr in zip(retry, self._translate_raw([prepare(sentences[i]) for i in retry])):
-                    result[i] = restore(sentences[i], tr)
+                plain = [g.rewrite_only(sentences[i]) for i in retry]
+                for i, p, tr in zip(retry, plain, self._translate_raw([prepare(p) for p in plain])):
+                    result[i] = restore(p, tr)
         return [g.fix(r or "") for r in result]
 
     def translate_sentences(self, sentences: list[str]) -> list[str]:
