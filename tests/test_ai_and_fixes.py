@@ -195,3 +195,71 @@ def test_worker_starts_llm_in_background():
     finally:
         w.stop()
         w.join(3)
+
+
+# ---------- скачивание модели ИИ (локальный сервер с докачкой) ----------
+def _range_server(files, fail_first=None):
+    import http.server
+    import threading
+
+    fails = {"n": 0}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):  # noqa: N802
+            name = self.path.lstrip("/")
+            if name not in files:
+                self.send_error(404)
+                return
+            data = files[name]
+            start = 0
+            rng = self.headers.get("Range")
+            if rng:
+                start = int(rng.split("=")[1].split("-")[0])
+            body = data[start:]
+            cut = fail_first is not None and fails["n"] == 0 and name == fail_first
+            if cut:
+                fails["n"] += 1
+                body = body[: len(body) // 2]
+            self.send_response(206 if rng else 200)
+            self.send_header("Content-Length", str(len(body) if not cut else len(data) - start))
+            self.end_headers()
+            self.wfile.write(body)
+            if cut:
+                self.wfile.flush()
+                self.connection.close()
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}/"
+
+
+def test_download_model_from_parts_with_resume_and_fallback(tmp_path, monkeypatch):
+    import hashlib
+
+    monkeypatch.setenv("ST_LOCAL_DIR", str(tmp_path))
+    data = bytes(range(256)) * 4000  # ~1 МБ
+    sha = hashlib.sha256(data).hexdigest()
+    srv, base = _range_server({"m.001": data[:600000], "m.002": data[600000:]}, fail_first="m.002")
+    try:
+        seen = []
+        p = L.download_model(seen.append, sources=[("broken", [base + "nope"]), ("GitHub", [base + "m.001", base + "m.002"])],
+                             sha256=sha, size=len(data), part_sizes=(600000, len(data) - 600000))
+        assert p.read_bytes() == data and seen[-1] == 100
+        assert not list(tmp_path.glob("llm/*.part"))
+    finally:
+        srv.shutdown()
+
+
+def test_install_model_file_checks_size(tmp_path, monkeypatch):
+    import pytest
+
+    from screen_translator.updater import UpdateError
+
+    monkeypatch.setenv("ST_LOCAL_DIR", str(tmp_path))
+    f = tmp_path / "x.gguf"
+    f.write_bytes(b"123")
+    with pytest.raises(UpdateError):
+        L.install_model_file(f)

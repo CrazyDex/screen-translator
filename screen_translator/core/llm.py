@@ -23,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Callable
@@ -74,53 +75,150 @@ def available() -> bool:
     return model_path() is not None and server_exe() is not None
 
 
+# Откуда качать. Первым — наш выпуск на GitHub (файл разрезан на 2 части: GitHub не берёт файлы больше 2 ГБ);
+# GitHub доступен там же, откуда приходят обновления программы. Дальше — зеркало Hugging Face и сам Hugging Face
+# (из России он бывает недоступен).
+_GH = "https://github.com/CrazyDex/screen-translator/releases/download/ai-model-1/" + MODEL_FILE
+PART_SIZES = (1_300_000_000, MODEL_SIZE - 1_300_000_000)
+SOURCES = [
+    ("GitHub", [f"{_GH}.001", f"{_GH}.002"]),
+    ("hf-mirror.com", [MODEL_URL.replace("https://huggingface.co/", "https://hf-mirror.com/")]),
+    ("Hugging Face", [MODEL_URL]),
+]
+
+
+def _get(url: str, start: int = 0, timeout: float = 30):
+    from screen_translator.updater import UA, _ctx
+
+    headers = {"User-Agent": UA}
+    if start:
+        headers["Range"] = f"bytes={start}-"
+    req = urllib.request.Request(url, headers=headers)
+    return urllib.request.urlopen(req, timeout=timeout, context=_ctx() if url.startswith("https") else None)
+
+
+def _fetch(url: str, dst: Path, size: int, on_bytes: Callable[[int], None], cancel) -> None:
+    """Скачать url в dst (докачка, если dst уже есть). Исключение — если не вышло."""
+    from screen_translator.updater import UpdateError
+
+    have = dst.stat().st_size if dst.exists() else 0
+    if have > size:
+        dst.unlink()
+        have = 0
+    if have == size:
+        on_bytes(0)
+        return
+    with _get(url, have) as r:
+        resumed = have and r.status == 206
+        if not resumed:
+            have = 0
+        with open(dst, "ab" if resumed else "wb") as f:
+            while True:
+                if cancel is not None and cancel.is_set():
+                    raise UpdateError("Скачивание остановлено.")
+                chunk = r.read(1 << 20)
+                if not chunk:
+                    break
+                f.write(chunk)
+                have += len(chunk)
+                on_bytes(len(chunk))
+    if have != size:
+        raise OSError(f"получено {have} байт из {size}")
+
+
 def download_model(progress: Callable[[int], None] | None = None, cancel: threading.Event | None = None,
-                   url: str = MODEL_URL, sha256: str = MODEL_SHA256, size: int = MODEL_SIZE) -> Path:
-    """Скачать модель с докачкой после обрыва (файл .part остаётся до следующей попытки)."""
-    from screen_translator.updater import UpdateError, _open
+                   sources: list | None = None, sha256: str = MODEL_SHA256, size: int = MODEL_SIZE,
+                   part_sizes: tuple[int, ...] = PART_SIZES) -> Path:
+    """Скачать модель: по очереди пробуем источники, обрыв — докачка с того же места."""
+    from screen_translator.updater import UpdateError
 
     dst = llm_dir() / MODEL_FILE
     dst.parent.mkdir(parents=True, exist_ok=True)
-    part = dst.with_suffix(".gguf.part")
-    for attempt in range(6):
-        have = part.stat().st_size if part.exists() else 0
-        if have >= size:
-            break
-        try:
-            req = urllib.request.Request(url, headers={"Range": f"bytes={have}-"} if have else {})
-            with _open(req, timeout=60) as r, open(part, "ab" if have and r.status == 206 else "wb") as f:
-                done = have if r.status == 206 else 0
-                while True:
-                    if cancel is not None and cancel.is_set():
-                        raise UpdateError("Скачивание остановлено.")
-                    chunk = r.read(1 << 20)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    done += len(chunk)
-                    if progress:
-                        progress(min(99, done * 100 // max(1, size)))
-        except UpdateError:
-            raise
-        except Exception as e:
-            log.warning("скачивание модели ИИ прервалось (%s), попытка %d", e, attempt + 1)
-            time.sleep(min(30, 2 ** attempt))
-    if not part.exists() or part.stat().st_size < size:
-        raise UpdateError("Скачивание прервалось. Проверьте интернет и нажмите кнопку ещё раз — "
-                          "загрузка продолжится с того же места.")
-    if progress:
-        progress(99)
-    h = hashlib.sha256()
-    with open(part, "rb") as f:
+    errors = []
+    for name, urls in (sources or SOURCES):
+        sizes = part_sizes if len(urls) > 1 else (size,)
+        parts = [dst.with_name(f"{MODEL_FILE}.{name.replace(' ', '_').replace('.', '_')}.{i + 1}.part")
+                 for i in range(len(urls))]
+        done = [sum(p.stat().st_size for p in parts if p.exists())]
+
+        def on_bytes(n):
+            done[0] += n
+            if progress:
+                progress(min(99, done[0] * 100 // max(1, size)))
+        ok = False
+        for attempt in range(4):
+            try:
+                done[0] = sum(min(p.stat().st_size, sz) for p, sz in zip(parts, sizes) if p.exists())
+                for url, part, sz in zip(urls, parts, sizes):
+                    _fetch(url, part, sz, on_bytes, cancel)
+                ok = True
+                break
+            except UpdateError:
+                raise
+            except Exception as e:
+                log.warning("модель ИИ: %s, попытка %d: %s", name, attempt + 1, e)
+                errors.append(f"{name}: {e}")
+                if isinstance(e, urllib.error.HTTPError) and e.code in (403, 404, 451):
+                    break  # источник недоступен — сразу следующий
+                if done[0] == 0 and attempt >= 1:
+                    break  # ни байта за две попытки — источник не отвечает
+                time.sleep(min(20, 3 * (attempt + 1)))
+        if not ok:
+            continue
+        if progress:
+            progress(99)
+        h = hashlib.sha256()
+        tmp = dst.with_suffix(".gguf.tmp")
+        with open(tmp, "wb") as out:
+            for part in parts:
+                with open(part, "rb") as f:
+                    for chunk in iter(lambda: f.read(1 << 22), b""):
+                        h.update(chunk)
+                        out.write(chunk)
+        if h.hexdigest() != sha256:
+            tmp.unlink(missing_ok=True)
+            for part in parts:
+                part.unlink(missing_ok=True)
+            errors.append(f"{name}: не совпала контрольная сумма")
+            log.warning("модель ИИ из %s повреждена", name)
+            continue
+        os.replace(tmp, dst)
+        for part in parts:
+            part.unlink(missing_ok=True)
+        if progress:
+            progress(100)
+        log.info("Модель ИИ-перевода скачана (%s): %s", name, dst)
+        return dst
+    log.error("модель ИИ не скачалась: %s", "; ".join(errors))
+    raise UpdateError("Не получилось скачать модель ИИ ни с GitHub, ни с Hugging Face. Проверьте интернет и нажмите "
+                      "кнопку ещё раз — загрузка продолжится с того же места. Можно скачать файл "
+                      f"{MODEL_FILE} самому и указать его кнопкой «Указать файл модели…».")
+
+
+def install_model_file(src: Path, progress: Callable[[int], None] | None = None) -> Path:
+    """Модель, скачанная вручную: проверяем контрольную сумму и копируем в папку программы."""
+    from screen_translator.updater import UpdateError
+
+    src = Path(src)
+    if src.stat().st_size != MODEL_SIZE:
+        raise UpdateError(f"Это не тот файл: нужен {MODEL_FILE} размером {MODEL_SIZE:,} байт.".replace(",", " "))
+    dst = llm_dir() / MODEL_FILE
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_suffix(".gguf.tmp")
+    h, done = hashlib.sha256(), 0
+    with open(src, "rb") as f, open(tmp, "wb") as out:
         for chunk in iter(lambda: f.read(1 << 22), b""):
             h.update(chunk)
-    if h.hexdigest() != sha256:
-        part.unlink(missing_ok=True)
-        raise UpdateError("Скачанная модель повреждена (не совпала контрольная сумма). Попробуйте ещё раз.")
-    os.replace(part, dst)
+            out.write(chunk)
+            done += len(chunk)
+            if progress:
+                progress(min(99, done * 100 // MODEL_SIZE))
+    if h.hexdigest() != MODEL_SHA256:
+        tmp.unlink(missing_ok=True)
+        raise UpdateError("Файл повреждён или это другая модель (не совпала контрольная сумма).")
+    os.replace(tmp, dst)
     if progress:
         progress(100)
-    log.info("Модель ИИ-перевода скачана: %s", dst)
     return dst
 
 

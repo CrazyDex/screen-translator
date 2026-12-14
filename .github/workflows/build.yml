@@ -154,6 +154,37 @@ jobs:
           PY
           test $code -eq 0
 
+      - name: Модель ИИ на GitHub (для тех, у кого не открывается Hugging Face)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view ai-model-1 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null | grep -q 'gguf.002'; then
+            echo "::notice::Модель ИИ уже выложена в выпуске ai-model-1"; exit 0
+          fi
+          python - <<'PY'
+          src = "ai-model/model.gguf"; name = "translategemma-4b-it.Q4_K_M.gguf"; cut = 1_300_000_000
+          with open(src, "rb") as f:
+              for i, n in ((1, cut), (2, None)):
+                  with open(f"ai-model/{name}.00{i}", "wb") as out:
+                      left = n
+                      while True:
+                          chunk = f.read(1 << 24 if left is None else min(1 << 24, left))
+                          if not chunk:
+                              break
+                          out.write(chunk)
+                          if left is not None:
+                              left -= len(chunk)
+                              if left == 0:
+                                  break
+          PY
+          ls -la ai-model
+          gh release view ai-model-1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create ai-model-1 --repo "$GITHUB_REPOSITORY" --prerelease --title "Модель ИИ-переводчика" \
+              --notes "TranslateGemma 4B (Google), квантование Q4_K_M (GGUF), разрезана на 2 части. Программа скачивает её сама. Лицензия: Gemma Terms of Use."
+          gh release upload ai-model-1 --repo "$GITHUB_REPOSITORY" --clobber ai-model/*.gguf.00*
+          rm -f ai-model/*.gguf.00*
+          echo "::notice::Модель ИИ выложена в выпуске ai-model-1"
+
       - name: Самопроверка ИИ-переводчика (процессор)
         timeout-minutes: 20
         env:

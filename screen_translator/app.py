@@ -569,6 +569,24 @@ def run_gui(args) -> int:
                 self.bridge.ai.emit("installed", "Модель ИИ скачана.", 100)
             threading.Thread(target=job, daemon=True, name="ai-download").start()
 
+        def install_ai_file(self, path: str) -> None:
+            from screen_translator.core import llm as L
+            if self._ai_busy or not path:
+                return
+            self._ai_busy = True
+            self.ai_state.emit("downloading", "Проверяю файл модели…", 0)
+
+            def job():
+                try:
+                    L.install_model_file(Path(path), lambda pct: self.bridge.ai.emit(
+                        "downloading", f"Проверяю и копирую файл модели… {pct} %", pct))
+                except Exception as e:  # noqa: BLE001
+                    log.exception("файл модели ИИ")
+                    self.bridge.ai.emit("error", str(e), 0)
+                    return
+                self.bridge.ai.emit("installed", "Модель ИИ установлена.", 100)
+            threading.Thread(target=job, daemon=True, name="ai-file").start()
+
         def cancel_ai(self) -> None:
             if self._ai_busy and self._ai_cancel:
                 self._ai_cancel.set()

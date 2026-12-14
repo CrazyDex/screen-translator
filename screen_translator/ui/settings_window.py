@@ -198,8 +198,13 @@ class SettingsWindow(QWidget):
                           "Модель скачивается один раз с Hugging Face и проверяется по контрольной сумме.\n"
                           "Если интернет оборвётся, загрузка продолжится с того же места.")
         self.ai_btn.clicked.connect(self.ctl.install_ai)
+        self.ai_file_btn = tip(QPushButton("Указать файл модели…"),
+                               "Если скачать не получается, скачайте файл translategemma-4b-it.Q4_K_M.gguf\n"
+                               "сами (например, с другого компьютера) и укажите его здесь.")
+        self.ai_file_btn.clicked.connect(self._pick_ai_file)
         self.ai_lbl = muted("")
         row.addWidget(self.ai_btn)
+        row.addWidget(self.ai_file_btn)
         row.addWidget(self.ai_lbl, 1)
         gl.addLayout(row)
         self.ai_bar = QProgressBar()
@@ -706,8 +711,15 @@ class SettingsWindow(QWidget):
         self.upd_install.setEnabled(state == "available")
         self.upd_btn.setEnabled(state not in ("checking", "downloading", "installing"))
 
+    def _pick_ai_file(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getOpenFileName(self, "Файл модели ИИ", "", "Модель (*.gguf)")
+        if path:
+            self.ctl.install_ai_file(path)
+
     def on_ai_state(self, state: str, text: str, progress: int = 0) -> None:
         self.ai_btn.setVisible(state in ("available", "error"))
+        self.ai_file_btn.setVisible(state in ("available", "error"))
         self.ai_lbl.setText(text)
         self.ai_bar.setVisible(state == "downloading")
         if state == "downloading":
