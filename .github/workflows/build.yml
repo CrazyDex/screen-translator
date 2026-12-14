@@ -46,7 +46,7 @@ jobs:
 
       - name: Модель перевода (кэш)
         id: model
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: models/opus-mt-tc-big-en-ru
           key: ${{ env.MODEL_KEY }}
@@ -57,6 +57,13 @@ jobs:
           python -m venv /tmp/conv
           /tmp/conv/Scripts/python -m pip install -q --extra-index-url https://download.pytorch.org/whl/cpu torch transformers sentencepiece sacremoses "ctranslate2>=4.5,<5"
           /tmp/conv/Scripts/python tools/get_model.py
+
+      - name: Сохранить модель в кэш
+        if: steps.model.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: models/opus-mt-tc-big-en-ru
+          key: ${{ env.MODEL_KEY }}
 
       - name: Зависимости
         run: |

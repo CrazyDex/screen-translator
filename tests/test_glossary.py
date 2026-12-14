@@ -79,3 +79,10 @@ def test_version_changes_with_content():
     a = G.Glossary([G.GlossaryFile(id="a", name="a", terms={"X y": "икс"})])
     b = G.Glossary([G.GlossaryFile(id="a", name="a", terms={"X y": "игрек"})])
     assert a.version != b.version
+
+
+def test_proper_names_keep_capital_inside_sentence():
+    g = bb()
+    text, found = g.protect("Only for followers of Davkul and the Wiederganger.")
+    out = g.restore(text.replace("Only for followers of", "Только для последователей").replace("and", "и"), found)
+    assert "Давкул" in out and "видергангер" in out

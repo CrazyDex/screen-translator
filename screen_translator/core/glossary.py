@@ -69,6 +69,7 @@ class GlossaryFile:
     fixes: dict[str, str] = field(default_factory=dict)
     inline_cs: dict[str, str] = field(default_factory=dict)   # как inline, но только при точном регистре (Knock Out)
     rewrite: dict[str, str] = field(default_factory=dict)     # английский термин → английский пересказ для модели
+    proper: list[str] = field(default_factory=list)          # имена собственные: внутри фразы с заглавной
     inline_phrases: bool = True        # менять термины из 2+ слов и внутри предложений
     exact_only: list[str] = field(default_factory=list)  # фразы, которые менять только целиком
     path: Path | None = None
@@ -88,7 +89,7 @@ class GlossaryFile:
         return cls(id=str(raw.get("id") or Path(path).stem), name=str(raw.get("name") or Path(path).stem),
                    description=str(raw.get("description") or ""), terms=strmap("terms"),
                    inline=strmap("inline"), fixes=strmap("fixes"), inline_cs=strmap("inline_cs"),
-                   rewrite=strmap("rewrite"),
+                   rewrite=strmap("rewrite"), proper=[str(x) for x in raw.get("proper") or []],
                    inline_phrases=bool(raw.get("inline_phrases", True)),
                    exact_only=[str(x) for x in raw.get("exact_only") or []], path=Path(path))
 
@@ -98,7 +99,7 @@ class GlossaryFile:
         data = {"id": self.id, "name": self.name, "description": self.description,
                 "terms": dict(sorted(self.terms.items(), key=lambda kv: kv[0].casefold())),
                 "inline": self.inline, "inline_cs": self.inline_cs, "rewrite": self.rewrite,
-                "fixes": self.fixes, "inline_phrases": self.inline_phrases,
+                "fixes": self.fixes, "proper": self.proper, "inline_phrases": self.inline_phrases,
                 "exact_only": self.exact_only}
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
@@ -114,6 +115,7 @@ class Glossary:
         inline: dict[str, tuple[str, str]] = {}
         inline_cs: dict[str, str] = {}
         rewrite: dict[str, str] = {}
+        self.proper: set[str] = set()
         self.fixes: list[tuple[str, str]] = []
         for f in self.files:
             skip = {norm(x) for x in f.exact_only}
@@ -128,6 +130,7 @@ class Glossary:
                 self.exact.setdefault(norm(k), v)
                 inline_cs[k] = v
             rewrite.update(f.rewrite)
+            self.proper |= {norm(x) for x in f.proper}
             self.fixes += list(f.fixes.items())
         # Длинные термины — первыми: «Ancient Honor Guard» раньше, чем «Honor Guard».
         self._inline = sorted(inline.values(), key=lambda kv: -len(kv[0]))
@@ -180,7 +183,10 @@ class Glossary:
 
         def sub(m: re.Match) -> str:
             src = m.group("t")
-            found.append((src, match_case(src, self._inline_map[norm(src)])))
+            dst = match_case(src, self._inline_map[norm(src)])
+            if norm(src) in self.proper:
+                dst = "\x00" + dst  # пометка «не делать строчной» — снимается в restore
+            found.append((src, dst))
             return f"<{len(found)}>"
 
         def sub_cs(m: re.Match) -> str:
@@ -211,6 +217,8 @@ class Glossary:
 
         def sub(m: re.Match) -> str:
             src, dst = found[int(m.group(1)) - 1]
+            if dst.startswith("\x00"):
+                return dst[1:]
             at_start = translation[:m.start()].strip(" «\"'(—-") == ""
             # Внутри предложения термин — обычное слово: «ваш каплевидный щит», а не «ваш Каплевидный щит».
             if not at_start and dst[:1].isupper() and not dst[1:2].isupper():

@@ -1116,6 +1116,18 @@
   "Warfork": "Боевые вилы",
   "Handgonnes": "ручницы",
   "Hounds": "псы",
+  "Unholds": "унхольды",
+  "Wiedergangers": "видергангеры",
+  "Nachzehrers": "нахцереры",
+  "Webknechts": "веберкнехты",
+  "Lindwurms": "линдворма",
+  "Alps": "альпы",
+  "Schrats": "шраты",
+  "Ghouls": "гули",
+  "Direwolves": "лютоволки",
+  "Necrosavants": "некросаванты",
+  "Hexen": "ведьмы",
+  "Geists": "призраки",
   "Gilder": "Позолотитель",
   "Ijirok": "Иджирок"
  },
@@ -1233,5 +1245,10 @@
   "Hitpoints": "health",
   "Hit Points": "health",
   "hitpoints": "health"
- }
+ },
+ "proper": [
+  "Davkul",
+  "Ijirok",
+  "Gilder"
+ ]
 }

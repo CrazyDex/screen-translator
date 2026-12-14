@@ -245,6 +245,9 @@ for w in ["Longaxe","Polehammer","Polemace","Warfork","Warbrand","Greatsword","G
 T["Polemace"]="Древковая булава"; inline["Polemace"]=T["Polemace"]
 T["Warfork"]="Боевые вилы"; inline["Warfork"]=T["Warfork"]
 inline["Handgonnes"]="ручницы"; inline["Hounds"]="псы"
+inline.update({"Unholds":"унхольды","Wiedergangers":"видергангеры","Nachzehrers":"нахцереры","Webknechts":"веберкнехты",
+  "Lindwurms":"линдворма","Alps":"альпы","Schrats":"шраты","Ghouls":"гули","Direwolves":"лютоволки","Necrosavants":"некросаванты",
+  "Hexen":"ведьмы","Geists":"призраки"})
 skills_cs = {"Knock Out":"«Оглушить»","Knock Over":"«Сбить с ног»","Knock Back":"«Оттолкнуть»","Strike Down":"«Сразить»",
  "Split Shield":"«Расколоть щит»","Round Swing":"«Круговой взмах»","Shieldwall":"«Стена щитов»","Spearwall":"«Стена копий»",
  "Riposte":"«Рипост»","Lash":"«Хлестать»","Hail":"«Град ударов»","Pound":"«Долбить»","Thresh":"«Молотить»","Shatter":"«Раздробить»",
@@ -276,5 +279,5 @@ fixes = {
 }
 T.pop("discovered!")
 json.dump({"inline_phrases":False,"id":"battle_brothers","name":"Battle Brothers","description":"Термины игры Battle Brothers: характеристики, перки, черты, ранения, враги, оружие и броня, свита, события.",
-  "terms":T,"inline":inline,"fixes":{k:v for k,v in fixes.items() if k!=v},"inline_cs":skills_cs,"rewrite":rewrite},open(__import__('pathlib').Path(__file__).resolve().parents[2] / 'screen_translator' / 'glossaries' / 'battle_brothers.json','w',encoding='utf-8'),ensure_ascii=False,indent=1)
+  "terms":T,"inline":inline,"fixes":{k:v for k,v in fixes.items() if k!=v},"inline_cs":skills_cs,"rewrite":rewrite,"proper":["Davkul","Ijirok","Gilder"]},open(__import__('pathlib').Path(__file__).resolve().parents[2] / 'screen_translator' / 'glossaries' / 'battle_brothers.json','w',encoding='utf-8'),ensure_ascii=False,indent=1)
 print(len(T), len(inline))
