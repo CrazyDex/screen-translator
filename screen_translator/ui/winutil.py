@@ -62,6 +62,16 @@ def raise_topmost(hwnd: int) -> None:
     user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
 
 
+def window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
+    """Рамка окна в физических пикселях рабочего стола (x0, y0, x1, y1) или None."""
+    if not IS_WIN or not hwnd:
+        return None
+    r = wintypes.RECT()
+    if not user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(r)):
+        return None
+    return r.left, r.top, r.right, r.bottom
+
+
 # --- автозапуск через HKCU\...\Run ---
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _RUN_NAME = "ScreenTranslator"

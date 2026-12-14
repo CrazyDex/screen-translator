@@ -1,0 +1,361 @@
+"""ИИ-перевод: TranslateGemma 4B (Google, 2026) через llama.cpp (llama-server) на этом же компьютере.
+
+Зачем: обычный переводчик (Opus-MT) быстрый, но переводит по одному предложению и иногда
+спотыкается на сложных фразах. TranslateGemma — языковая модель, обученная именно переводу:
+переводит абзац целиком, связнее и естественнее, слушается словаря терминов. Цена — скорость:
+на видеокарте ≈0,5–1 с на абзац, на процессоре 3–20 с. Поэтому программа сначала показывает
+быстрый перевод, а затем заменяет его переводом ИИ, когда он готов.
+
+Модель (≈2,5 ГБ, квантованная Q4_K_M) скачивается по кнопке в настройках в
+%LOCALAPPDATA%\\ScreenTranslator\\llm. Сервер llama.cpp лежит в папке программы (llm\\llama-server.exe,
+сборка Vulkan: работает на видеокартах NVIDIA, AMD и Intel, а без них — на процессоре).
+Всё работает без интернета; сервер слушает только 127.0.0.1.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+from typing import Callable
+
+from screen_translator import paths
+
+log = logging.getLogger(__name__)
+
+MODEL_FILE = "translategemma-4b-it.Q4_K_M.gguf"
+MODEL_URL = "https://huggingface.co/mradermacher/translategemma-4b-it-GGUF/resolve/main/translategemma-4b-it.Q4_K_M.gguf"
+MODEL_SHA256 = "81200d03e843d2ec1ece6eeafe7d13cb6e5211e1fcd336ade55790b683a08330"
+MODEL_SIZE = 2489909760
+
+PROMPT = ("You are a professional English (en) to Russian (ru) translator. Your goal is to accurately convey the "
+          "meaning and nuances of the original English text while adhering to Russian grammar, vocabulary, and "
+          "cultural sensitivities.\n{hints}Produce only the Russian translation, without any additional "
+          "explanations or commentary. Please translate the following English text into Russian:\n\n\n{text}")
+
+
+class LlmError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- файлы
+def llm_dir() -> Path:
+    return paths.local_data_dir() / "llm"
+
+
+def model_path() -> Path | None:
+    env = os.environ.get("ST_LLM_MODEL")
+    if env and Path(env).is_file():
+        return Path(env)
+    p = llm_dir() / MODEL_FILE
+    return p if p.is_file() else None
+
+
+def server_exe() -> Path | None:
+    env = os.environ.get("ST_LLAMA_SERVER")
+    if env and Path(env).is_file():
+        return Path(env)
+    name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
+    for d in (paths.app_root() / "llm", llm_dir() / "bin"):
+        if (d / name).is_file():
+            return d / name
+    return None
+
+
+def available() -> bool:
+    return model_path() is not None and server_exe() is not None
+
+
+def download_model(progress: Callable[[int], None] | None = None, cancel: threading.Event | None = None,
+                   url: str = MODEL_URL, sha256: str = MODEL_SHA256, size: int = MODEL_SIZE) -> Path:
+    """Скачать модель с докачкой после обрыва (файл .part остаётся до следующей попытки)."""
+    from screen_translator.updater import UpdateError, _open
+
+    dst = llm_dir() / MODEL_FILE
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    part = dst.with_suffix(".gguf.part")
+    for attempt in range(6):
+        have = part.stat().st_size if part.exists() else 0
+        if have >= size:
+            break
+        try:
+            req = urllib.request.Request(url, headers={"Range": f"bytes={have}-"} if have else {})
+            with _open(req, timeout=60) as r, open(part, "ab" if have and r.status == 206 else "wb") as f:
+                done = have if r.status == 206 else 0
+                while True:
+                    if cancel is not None and cancel.is_set():
+                        raise UpdateError("Скачивание остановлено.")
+                    chunk = r.read(1 << 20)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    done += len(chunk)
+                    if progress:
+                        progress(min(99, done * 100 // max(1, size)))
+        except UpdateError:
+            raise
+        except Exception as e:
+            log.warning("скачивание модели ИИ прервалось (%s), попытка %d", e, attempt + 1)
+            time.sleep(min(30, 2 ** attempt))
+    if not part.exists() or part.stat().st_size < size:
+        raise UpdateError("Скачивание прервалось. Проверьте интернет и нажмите кнопку ещё раз — "
+                          "загрузка продолжится с того же места.")
+    if progress:
+        progress(99)
+    h = hashlib.sha256()
+    with open(part, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 22), b""):
+            h.update(chunk)
+    if h.hexdigest() != sha256:
+        part.unlink(missing_ok=True)
+        raise UpdateError("Скачанная модель повреждена (не совпала контрольная сумма). Попробуйте ещё раз.")
+    os.replace(part, dst)
+    if progress:
+        progress(100)
+    log.info("Модель ИИ-перевода скачана: %s", dst)
+    return dst
+
+
+# ---------------------------------------------------------------- сервер llama.cpp
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _no_window() -> dict:
+    if sys.platform == "win32":
+        return {"creationflags": 0x08000000}  # CREATE_NO_WINDOW: без чёрного окна консоли
+    return {}
+
+
+_DEV_RE = re.compile(r"^\s*(\w+\d+):\s*(.+?)\s*\((\d+)\s*MiB", re.M)
+
+
+def list_devices(exe: Path) -> list[tuple[str, str, int]]:
+    """Видеокарты, которые видит llama.cpp: (имя для --device, название, память МиБ)."""
+    try:
+        out = subprocess.run([str(exe), "--list-devices"], capture_output=True, text=True, timeout=60,
+                             **_no_window())
+        return [(m.group(1), m.group(2), int(m.group(3))) for m in _DEV_RE.finditer(out.stdout + out.stderr)]
+    except Exception as e:
+        log.warning("не удалось получить список видеокарт llama.cpp: %s", e)
+        return []
+
+
+def pick_device(devs: list[tuple[str, str, int]]) -> tuple[str, str] | None:
+    """Самая «большая» видеокарта: на ноутбуке с NVIDIA и Intel — NVIDIA, а не встроенная."""
+    good = [d for d in devs if d[2] >= 3000]
+    if not good:
+        return None
+    best = max(good, key=lambda d: (("nvidia" in d[1].lower() or "radeon" in d[1].lower()), d[2]))
+    return best[0], best[1]
+
+
+_JOB = None
+
+
+def _kill_with_parent(proc: subprocess.Popen) -> None:
+    """Windows: сервер ИИ закроется вместе с программой, даже если её закрыли через диспетчер задач."""
+    global _JOB
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        class IO(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_ulonglong) for n in ("r", "w", "o", "rt", "wt", "ot")]
+
+        class BASIC(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                        ("SchedulingClass", wintypes.DWORD)]
+
+        class EXT(ctypes.Structure):
+            _fields_ = [("Basic", BASIC), ("Io", IO), ("ProcessMemoryLimit", ctypes.c_size_t),
+                        ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                        ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        k32.CreateJobObjectW.restype = wintypes.HANDLE
+        k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        if _JOB is None:
+            job = k32.CreateJobObjectW(None, None)
+            info = EXT()
+            info.Basic.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                return
+            _JOB = job
+        k32.AssignProcessToJobObject(_JOB, wintypes.HANDLE(int(proc._handle)))
+    except Exception as e:  # не критично
+        log.debug("job object: %s", e)
+
+
+class LlmServer:
+    def __init__(self, exe: Path, model: Path, gpu: str = "auto", threads: int = 0, ctx: int = 2048):
+        self.exe, self.model, self.gpu, self.threads, self.ctx = exe, model, gpu, threads, ctx
+        self.proc: subprocess.Popen | None = None
+        self.port = 0
+        self.device = "cpu"
+        self.device_name = "процессор"
+        self._lock = threading.Lock()
+
+    def start(self, timeout: float = 180) -> None:
+        args = [str(self.exe), "-m", str(self.model), "--host", "127.0.0.1", "-c", str(self.ctx), "-np", "1",
+                "--no-webui", "-t", str(self.threads or max(2, (os.cpu_count() or 4) // 2))]
+        dev = pick_device(list_devices(self.exe)) if self.gpu in ("auto", "on") else None
+        if dev:
+            args += ["--device", dev[0], "-ngl", "99"]
+            self.device, self.device_name = "gpu", dev[1]
+        else:
+            args += ["-ngl", "0"]
+            if self.gpu != "off":
+                args += ["--device", "none"]
+        self.port = _free_port()
+        args += ["--port", str(self.port)]
+        paths.data_dir().mkdir(parents=True, exist_ok=True)
+        logf = open(paths.data_dir() / "llm-server.log", "w", encoding="utf-8", errors="replace")
+        log.info("Запускаю ИИ-переводчик: %s", " ".join(args[1:]))
+        self.proc = subprocess.Popen(args, stdout=logf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                     **_no_window())
+        _kill_with_parent(self.proc)
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < timeout:
+            if self.proc.poll() is not None:
+                raise LlmError(f"ИИ-переводчик не запустился (код {self.proc.returncode}), "
+                               f"подробности в {paths.data_dir() / 'llm-server.log'}")
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/health", timeout=2) as r:
+                    if r.status == 200:
+                        log.info("ИИ-переводчик готов за %.1f с (%s)", time.monotonic() - t0, self.device_name)
+                        return
+            except Exception:
+                pass
+            time.sleep(0.3)
+        self.stop()
+        raise LlmError("ИИ-переводчик слишком долго загружался")
+
+    def complete(self, prompt: str, n_predict: int, timeout: float = 120) -> str:
+        body = json.dumps({"prompt": prompt, "n_predict": n_predict, "temperature": 0, "top_k": 1,
+                           "stop": ["<end_of_turn>"], "cache_prompt": True}).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/completion", data=body,
+                                     headers={"Content-Type": "application/json"})
+        with self._lock, urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8")).get("content", "")
+
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def stop(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except Exception:
+                self.proc.kill()
+        self.proc = None
+
+
+# ---------------------------------------------------------------- перевод
+class LlmTranslator:
+    """Перевод абзацев целиком, со словарём терминов в подсказке. Свой кэш на диске."""
+
+    def __init__(self, server: LlmServer, glossary=None, cache_file: Path | None = None):
+        self.server = server
+        self.glossary = glossary
+        self.cache_file = cache_file
+        self.cache: dict[str, str] = {}
+        if cache_file and cache_file.exists():
+            try:
+                self.cache = json.loads(cache_file.read_text("utf-8"))
+            except Exception:
+                self.cache = {}
+        self._dirty = False
+
+    def set_glossary(self, glossary) -> None:
+        self.glossary = glossary
+
+    def _key(self, text: str) -> str:
+        v = getattr(self.glossary, "version", "") if self.glossary else ""
+        return f"{v}|{text}"
+
+    def cached(self, text: str) -> str | None:
+        return self.cache.get(self._key(text))
+
+    def prompt(self, text: str) -> str:
+        hints = ""
+        if self.glossary:
+            pairs = self.glossary.hints(text)
+            if pairs:
+                hints = "Use these Russian translations of terms:\n" + "".join(
+                    f"- {en} = {_hint_case(ru, self.glossary, en)}\n" for en, ru in pairs)
+        body = PROMPT.format(hints=hints, text=text)
+        return f"<start_of_turn>user\n{body}<end_of_turn>\n<start_of_turn>model\n"
+
+    def translate(self, text: str) -> str | None:
+        """Перевод абзаца или None, если ИИ ответил что-то негодное (тогда остаётся быстрый перевод)."""
+        key = self._key(text)
+        if key in self.cache:
+            return self.cache[key]
+        if self.glossary:
+            hit = self.glossary.lookup(text)
+            if hit is not None:
+                return hit
+        out = self.server.complete(self.prompt(text), n_predict=min(1024, len(text) // 2 + 64)).strip()
+        out = _clean(out)
+        if not _plausible(text, out):
+            log.debug("ИИ-перевод отброшен: %r → %r", text, out)
+            return None
+        if self.glossary:
+            out = self.glossary.fix(out)
+        self.cache[key] = out
+        self._dirty = True
+        return out
+
+    def save_cache(self, limit: int = 20000) -> None:
+        if not (self.cache_file and self._dirty):
+            return
+        items = list(self.cache.items())[-limit:]
+        tmp = self.cache_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(dict(items), ensure_ascii=False), "utf-8")
+        os.replace(tmp, self.cache_file)
+        self._dirty = False
+
+
+def _hint_case(ru: str, glossary, en: str) -> str:
+    """Подсказку даём со строчной буквы (если это не имя), иначе модель пишет «прекрасный Каплевидный щит»."""
+    from screen_translator.core.glossary import norm
+
+    if norm(en) in glossary.proper or ru[:1] in "«\"" or ru[1:2].isupper():
+        return ru
+    return ru[:1].lower() + ru[1:]
+
+
+def _clean(s: str) -> str:
+    s = s.replace("<end_of_turn>", "").strip()
+    if len(s) >= 2 and s[0] == s[-1] == '"':
+        s = s[1:-1].strip()
+    return s
+
+
+_CYR = re.compile(r"[А-Яа-яЁё]")
+
+
+def _plausible(src: str, out: str) -> bool:
+    if not out or not _CYR.search(out):
+        return False
+    # Модель не должна «болтать»: перевод не длиннее оригинала в 2,5 раза (+запас для коротких надписей).
+    return len(out) <= 2.5 * len(src) + 40

@@ -17,6 +17,19 @@ DISPLAYS = ("over", "subs")
 THEMES = ("system", "dark", "light")
 SUBS_POSITIONS = ("bottom", "top")
 GPU_CHOICES = ("auto", "on", "off")
+PROFILES = ("games", "reading")
+PROFILE_NAMES = {"games": "Игры", "reading": "Сайты и программы"}
+# Что меняется при смене профиля. Свои правки в каждом профиле запоминаются отдельно.
+PROFILE_KEYS = ("mode", "interval_ms", "display", "ai", "glossaries", "area", "region", "manual_hide_s",
+                "min_confidence")
+PROFILE_PRESETS = {
+    # Игры: быстро, сам следит за экраном, словарь игры включён.
+    "games": {"mode": "auto", "interval_ms": 700, "display": "over", "ai": False,
+              "glossaries": {"general": True, "battle_brothers": True}, "area": "screen", "manual_hide_s": 0},
+    # Сайты и программы: по горячей клавише, перевод ИИ (медленнее, но лучше), без игровых словарей.
+    "reading": {"mode": "manual", "interval_ms": 1500, "display": "over", "ai": True,
+                "glossaries": {"general": True, "battle_brothers": False}, "area": "screen", "manual_hide_s": 0},
+}
 
 
 @dataclass
@@ -52,6 +65,12 @@ class Settings:
     gpu: str = "auto"                  # видеокарта для распознавания и перевода: auto / on / off
     cpu_threads: int = 0               # 0 — подобрать самому (половина ядер, чтобы игре хватило)
     min_confidence: float = 0.6        # строки, в которых распознавание не уверено, не переводим
+    ai: bool = False                   # уточнять перевод ИИ (TranslateGemma), если модель скачана
+    ai_gpu: str = "auto"               # где работает ИИ: auto / on (видеокарта) / off (процессор)
+
+    # Профили: «Игры» и «Сайты и программы»
+    profile: str = "games"
+    profiles: dict = field(default_factory=dict)  # сохранённые значения PROFILE_KEYS для каждого профиля
 
     # Программа
     theme: str = "system"
@@ -71,6 +90,11 @@ class Settings:
         self.theme = pick(self.theme, THEMES, d.theme)
         self.subs_position = pick(self.subs_position, SUBS_POSITIONS, d.subs_position)
         self.gpu = pick(self.gpu, GPU_CHOICES, d.gpu)
+        self.ai_gpu = pick(self.ai_gpu, GPU_CHOICES, d.ai_gpu)
+        self.ai = bool(self.ai)
+        self.profile = pick(self.profile, PROFILES, d.profile)
+        if not isinstance(self.profiles, dict):
+            self.profiles = {}
         self.interval_ms = int(min(5000, max(300, _num(self.interval_ms, d.interval_ms))))
         self.manual_hide_s = int(min(120, max(0, _num(self.manual_hide_s, 0))))
         self.font_scale = float(min(2.5, max(0.5, _num(self.font_scale, 1.0))))
@@ -92,6 +116,19 @@ class Settings:
             if not isinstance(getattr(self, k), str):
                 setattr(self, k, getattr(d, k))
         return self
+
+
+def switch_profile(s: Settings, new: str) -> Settings:
+    """Запомнить текущие значения в старом профиле и взять значения нового (или его стандартные)."""
+    if new not in PROFILES or new == s.profile:
+        return s
+    s.profiles[s.profile] = {k: json.loads(json.dumps(getattr(s, k))) for k in PROFILE_KEYS}
+    vals = {**PROFILE_PRESETS[new], **s.profiles.get(new, {})}
+    for k, v in vals.items():
+        if k in PROFILE_KEYS:
+            setattr(s, k, json.loads(json.dumps(v)))
+    s.profile = new
+    return s.normalized()
 
 
 def _num(v, default):

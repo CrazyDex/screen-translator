@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 
 import numpy as np
 
@@ -44,6 +45,19 @@ class Ocr:
                 self.engine = None
         if self.engine is None:
             self.engine = RapidOCR(params=base)
+        # Вторая модель — только для строк (восточнославянские языки + латиница). Основная модель не знает
+        # кириллицы и читает русский текст как латинскую абракадабру («Включите режим» → «Bκote pexk»),
+        # которую потом пытается перевести. Подозрительные строки перечитываем этой моделью и выбрасываем русские.
+        self._ru_rec = None
+        try:
+            from rapidocr.utils.typings import LangRec, ModelType, OCRVersion
+            params = {**base, "Rec.lang_type": LangRec.ESLAV, "Rec.ocr_version": OCRVersion.PPOCRV5,
+                      "Rec.model_type": ModelType.MOBILE}
+            if self.device == "gpu":
+                params["EngineConfig.onnxruntime.use_dml"] = True
+            self._ru_rec = RapidOCR(params=params)._load_rec_model()
+        except Exception as e:
+            log.warning("Модель для русского текста не загрузилась (%s): русские строки отсеиваю по буквам", e)
 
     def __call__(self, bgr: np.ndarray, min_score: float = 0.0) -> list[Line]:
         """Кадр BGR (как в OpenCV) → строки текста с рамками в координатах кадра."""
@@ -59,7 +73,61 @@ class Ocr:
                 continue
             xs, ys = [p[0] for p in b], [p[1] for p in b]
             out.append(Line(t.strip(), (float(min(xs)), float(min(ys)), float(max(xs)), float(max(ys))), float(s)))
-        return out
+        return self._drop_russian(bgr, out)
+
+    def _drop_russian(self, bgr: np.ndarray, lines: list[Line]) -> list[Line]:
+        """Убрать строки, которые на самом деле написаны по-русски (справка, рабочий стол, русские игры)."""
+        check = [i for i, ln in enumerate(lines)
+                 if LATIN2.search(ln.text) and (self.device == "gpu" or suspicious(ln))]
+        if not check:
+            return lines
+        bad = set()
+        if self._ru_rec is None:
+            bad = {i for i in check if NON_ASCII_LETTER.search(lines[i].text)}
+        else:
+            from rapidocr.ch_ppocr_rec.typings import TextRecInput
+            h, w = bgr.shape[:2]
+            crops = []
+            for i in check:
+                x0, y0, x1, y1 = lines[i].box
+                crops.append(bgr[max(0, int(y0)):min(h, int(y1) + 1), max(0, int(x0)):min(w, int(x1) + 1)])
+            try:
+                res = self._ru_rec(TextRecInput(img=crops))
+                for i, txt in zip(check, res.txts or ()):
+                    if is_russian(txt):
+                        bad.add(i)
+            except Exception as e:
+                log.debug("проверка русского текста: %s", e)
+                bad = {i for i in check if NON_ASCII_LETTER.search(lines[i].text)}
+        if bad:
+            log.debug("пропущены русские строки: %s", [lines[i].text for i in sorted(bad)])
+        return [ln for i, ln in enumerate(lines) if i not in bad]
+
+
+LATIN2 = re.compile(r"[A-Za-z].*[A-Za-z]")
+NON_ASCII_LETTER = re.compile(r"[^\W\d_A-Za-z]")
+CYR = re.compile(r"[\u0400-\u04FF]")
+
+
+def suspicious(ln: Line) -> bool:
+    """Строка могла быть русской, прочитанной латиницей: чужие буквы, низкая уверенность
+    или слишком мало букв для такой длинной рамки (кириллица распознаётся пробелами)."""
+    t = ln.text
+    if NON_ASCII_LETTER.search(t) or ln.score < 0.93:
+        return True
+    x0, y0, x1, y1 = ln.box
+    h = max(1.0, y1 - y0)
+    expected = (x1 - x0) / (0.55 * h)          # примерно столько знаков помещается в рамку
+    return len(t.replace(" ", "")) < 0.45 * expected
+
+
+def is_russian(text: str) -> bool:
+    """В строке заметная доля кириллицы — значит, переводить её не нужно."""
+    letters = [c for c in text if c.isalpha()]
+    cyr = len(CYR.findall(text))
+    n = max(1, len(letters))
+    # Русская фраза с английскими словами внутри («режим Borderless Windowed») — тоже русская.
+    return (cyr >= 3 and cyr >= 0.1 * n) or (cyr >= 2 and cyr >= 0.3 * n)
 
 
 def _dml_available() -> bool:

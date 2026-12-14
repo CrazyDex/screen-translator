@@ -264,6 +264,14 @@ rewrite = {"Melee and Ranged Defense":"defense in close combat and against range
  "Melee Skill":"melee skill","Ranged Skill":"ranged combat skill","Hitpoints":"health","Hit Points":"health","hitpoints":"health",
  "Battle Brothers":"Battle Brothers"}
 rewrite.pop("Battle Brothers"); inline["Gilder"]="Позолотитель"; inline["Ijirok"]="Иджирок"
+# Подсказки только для ИИ-переводчика: слова, которые он путает («packhorse» → «верблюд»).
+llm_hints = {
+ "packhorse": "вьючная лошадь", "sellsword": "наёмник", "sellswords": "наёмники", "mercenary company": "отряд наёмников",
+ "crowns": "кроны", "brothers": "братья", "the company": "отряд", "warband": "отряд", "renown": "известность",
+ "militia": "ополчение", "noble house": "благородный дом",
+ "tiles": "клетки", "action points": "очки действия", "hitpoints": "очки здоровья",
+}
+
 fixes = {
 "Защита мели":"Защита в ближнем бою","Защита Melee":"Защита в ближнем бою","дальнобойная оборона":"защита от дальних атак",
 "Боевые братья":"Боевые братья","Баттл-Братья":"Боевые братья","Бэттл Бразерс":"Боевые братья",
@@ -279,5 +287,5 @@ fixes = {
 }
 T.pop("discovered!")
 json.dump({"inline_phrases":False,"id":"battle_brothers","name":"Battle Brothers","description":"Термины игры Battle Brothers: характеристики, перки, черты, ранения, враги, оружие и броня, свита, события.",
-  "terms":T,"inline":inline,"fixes":{k:v for k,v in fixes.items() if k!=v},"inline_cs":skills_cs,"rewrite":rewrite,"proper":["Davkul","Ijirok","Gilder"]},open(__import__('pathlib').Path(__file__).resolve().parents[2] / 'screen_translator' / 'glossaries' / 'battle_brothers.json','w',encoding='utf-8'),ensure_ascii=False,indent=1)
+  "terms":T,"inline":inline,"fixes":{k:v for k,v in fixes.items() if k!=v},"inline_cs":skills_cs,"rewrite":rewrite,"proper":["Davkul","Ijirok","Gilder"],"hints":llm_hints},open(__import__('pathlib').Path(__file__).resolve().parents[2] / 'screen_translator' / 'glossaries' / 'battle_brothers.json','w',encoding='utf-8'),ensure_ascii=False,indent=1)
 print(len(T), len(inline))

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import copy
 import queue
 import threading
 import time
@@ -33,7 +34,9 @@ class Worker(threading.Thread):
     def __init__(self, make_engine: Callable[[], Engine], spec: CaptureSpec,
                  on_result: Callable[[Result, str], None], on_status: Callable[[str, str], None],
                  make_grabber: Callable | None = None, before_capture: Callable[[], None] | None = None,
-                 after_capture: Callable[[], None] | None = None):
+                 after_capture: Callable[[], None] | None = None,
+                 own_windows: Callable[[], list] | None = None,
+                 make_llm: Callable[[Engine], object] | None = None):
         super().__init__(name="translator-worker", daemon=True)
         self._make_engine = make_engine
         self._make_grabber = make_grabber
@@ -42,6 +45,8 @@ class Worker(threading.Thread):
         self.on_status = on_status      # (code, text): loading / ready / working / warning / error
         self.before_capture = before_capture
         self.after_capture = after_capture
+        self.make_llm = make_llm      # запуск ИИ-переводчика (долго) — в отдельном потоке
+        self.own_windows = own_windows  # рамки окон самой программы (справка, настройки) — их не переводим
         self.engine: Engine | None = None
         self.auto = False
         self._q: queue.Queue = queue.Queue()
@@ -51,6 +56,7 @@ class Worker(threading.Thread):
         self._last_area = None
         self._black_warned = False
         self._saved_at = time.monotonic()
+        self._llm_saved_at = time.monotonic()
         self.busy = False
 
     # --- команды из интерфейса ---
@@ -87,6 +93,8 @@ class Worker(threading.Thread):
         ocr_dev, mt_dev = self.engine.devices
         dev = {"gpu": "видеокарта", "cuda": "видеокарта", "cpu": "процессор"}
         self.on_status("ready", f"Готов. Распознавание: {dev.get(ocr_dev, ocr_dev)}, перевод: {dev.get(mt_dev, mt_dev)}")
+        if self.make_llm:
+            threading.Thread(target=self._start_llm, name="llm-start", daemon=True).start()
         try:
             grabber = self._make_grabber() if self._make_grabber else _default_grabber()
         except Exception as e:
@@ -104,6 +112,69 @@ class Worker(threading.Thread):
                 self.engine.translator.save_cache()
             except Exception:
                 pass
+            self._stop_llm()
+
+    def _start_llm(self) -> None:
+        self.on_status("loading", "Загружаю ИИ-переводчик…")
+        try:
+            llm = self.make_llm(self.engine)
+        except Exception as e:
+            log.error("ИИ-переводчик не запустился:\n%s", traceback.format_exc())
+            self.on_status("warning", f"ИИ-переводчик не запустился, перевожу быстрым переводчиком. {e}")
+            return
+        if llm is None:
+            return
+        if not self._running:
+            llm.server.stop()
+            return
+        self.engine.llm = llm
+        where = "видеокарта" if llm.server.device == "gpu" else "процессор"
+        self.on_status("ready", f"ИИ-переводчик готов ({where}: {llm.server.device_name})")
+        self._q.put(("reset", None))
+        if self.auto:
+            self._q.put(("now", None))
+
+    def _stop_llm(self) -> None:
+        llm = getattr(self.engine, "llm", None)
+        if llm is not None:
+            self.engine.llm = None
+            try:
+                llm.save_cache()
+            except Exception:
+                pass
+            llm.server.stop()
+
+    def _refine(self, res: Result, grabber) -> None:
+        """Заменить быстрый перевод переводом ИИ — абзац за абзацем, пока картинка на экране та же."""
+        llm = getattr(self.engine, "llm", None)
+        if llm is None or not res.pending:
+            return
+        blocks = list(res.blocks)
+        checked = time.monotonic()
+        for i in res.pending:
+            if not self._running or not self._q.empty() or self.engine.llm is not llm:
+                return
+            if self.auto and time.monotonic() - checked > self.spec.interval_ms / 1000:
+                checked = time.monotonic()
+                if changed(self._last_thumb, thumbnail(self._grab(grabber).bgr)):
+                    return  # экран сменился — сначала новый кадр
+            b = blocks[i]
+            try:
+                t = llm.translate(b.text)
+            except Exception as e:
+                log.error("ИИ-переводчик ответил ошибкой:\n%s", traceback.format_exc())
+                if not llm.server.alive():
+                    self.engine.llm = None
+                    llm.server.stop()
+                    self.on_status("warning", f"ИИ-переводчик остановился, перевожу быстрым переводчиком ({e})")
+                return
+            if t and t != b.translation:
+                nb = copy.copy(b)
+                nb.translation = t
+                blocks[i] = nb
+                res = Result(list(blocks), res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [])
+                self._last_result = res
+                self.on_result(res, "refine")
 
     def _loop(self, grabber) -> None:
         next_tick = time.monotonic()
@@ -154,10 +225,16 @@ class Worker(threading.Thread):
         if self.before_capture:
             self.before_capture()
         try:
-            return grabber.grab(self.spec.monitor, self.spec.region)
+            frame = grabber.grab(self.spec.monitor, self.spec.region)
         finally:
             if self.after_capture:
                 self.after_capture()
+        if self.own_windows:
+            try:
+                mask_rects(frame, self.own_windows())
+            except Exception as e:  # маска — не повод останавливать перевод
+                log.debug("маска окон программы: %s", e)
+        return frame
 
     def _step(self, grabber, force: bool, unstable: int) -> int:
         frame = self._grab(grabber)
@@ -202,7 +279,23 @@ class Worker(threading.Thread):
             self.engine.translator.save_cache()
         log.debug("кадр: OCR %d мс, перевод %d мс, абзацев %d", res.ocr_ms, res.mt_ms, len(res.blocks))
         self.on_result(res, "full")
+        if res.pending:
+            self._refine(res, grabber)
+            if getattr(self.engine, "llm", None) is not None and time.monotonic() - self._llm_saved_at > 120:
+                self._llm_saved_at = time.monotonic()
+                self.engine.llm.save_cache()
         return 0
+
+
+def mask_rects(frame, rects) -> None:
+    """Закрасить в кадре области (x0, y0, x1, y1) в координатах рабочего стола ровным серым:
+    там не найдётся текст, и программа не станет переводить свои же окна."""
+    h, w = frame.bgr.shape[:2]
+    for x0, y0, x1, y1 in rects or ():
+        a, b = max(0, int(x0) - frame.left), max(0, int(y0) - frame.top)
+        c, d = min(w, int(x1) - frame.left), min(h, int(y1) - frame.top)
+        if c > a and d > b:
+            frame.bgr[b:d, a:c] = 128
 
 
 def _default_grabber():

@@ -61,7 +61,21 @@ def make_engine(s: config.Settings):
                   cuda_dirs=[paths.app_root(), paths.cuda_dir()])
 
 
-def selftest(image: str, out: str | None) -> int:
+def make_llm(s: config.Settings):
+    """Фабрика ИИ-переводчика для потока перевода, или None, если ИИ выключен или не скачан."""
+    from screen_translator.core import llm as L
+
+    if not s.ai or not L.available():
+        return None
+
+    def build(engine):
+        server = L.LlmServer(L.server_exe(), L.model_path(), gpu=s.ai_gpu, threads=s.cpu_threads)
+        server.start()
+        return L.LlmTranslator(server, engine.translator.glossary, paths.data_dir() / "ai-cache.json")
+    return build
+
+
+def selftest(image: str, out: str | None, ai: bool = False) -> int:
     """Распознать и перевести картинку без интерфейса. Код возврата 0 — нашёлся и перевёлся текст."""
     import numpy as np
     from PIL import Image
@@ -76,10 +90,30 @@ def selftest(image: str, out: str | None) -> int:
     mon = Monitor(1, 0, 0, img.shape[1], img.shape[0])
     res = eng.process(Frame(img, 0, 0, mon), s.min_confidence)
     res2 = eng.process(Frame(img, 0, 0, mon), s.min_confidence)  # второй раз — из кэша
+    ai_report = None
+    if ai:
+        from screen_translator.core import llm as L
+        if not L.available():
+            print("ИИ-переводчик не найден (llama-server или модель)", file=sys.stderr)
+            return 4
+        t1 = time.perf_counter()
+        server = L.LlmServer(L.server_exe(), L.model_path(), gpu=s.ai_gpu, threads=s.cpu_threads)
+        server.start()
+        try:
+            lt = L.LlmTranslator(server, eng.translator.glossary)
+            start_s = time.perf_counter() - t1
+            t2 = time.perf_counter()
+            ai_report = {"start_s": round(start_s, 1), "device": server.device_name,
+                         "blocks": [{"en": b.text, "ru": lt.translate(b.text)} for b in res.blocks
+                                    if b.text and len(b.text.split()) >= 2]}
+            ai_report["ms"] = round((time.perf_counter() - t2) * 1000)
+        finally:
+            server.stop()
     report = {
         "version": __version__, "load_s": round(load_s, 2), "ocr_device": eng.devices[0], "mt_device": eng.devices[1],
         "ocr_ms": res.ocr_ms, "mt_ms": res.mt_ms, "mt_ms_cached": res2.mt_ms,
         "blocks": [{"en": b.text, "ru": b.translation, "box": [round(v) for v in b.box]} for b in res.blocks],
+        "ai": ai_report,
     }
     text = json.dumps(report, ensure_ascii=False, indent=1)
     if out:
@@ -139,6 +173,7 @@ def run_gui(args) -> int:
         call_done = Signal(object, object)
         update = Signal(str, str, int)
         cuda = Signal(str, str, int)
+        ai = Signal(str, str, int)
 
     class Controller(QObject):
         status_changed = Signal(str, str)
@@ -146,6 +181,7 @@ def run_gui(args) -> int:
         update_state = Signal(str, str, int)
         settings_replaced = Signal()
         cuda_state = Signal(str, str, int)
+        ai_state = Signal(str, str, int)
 
         def __init__(self):
             super().__init__()
@@ -161,6 +197,10 @@ def run_gui(args) -> int:
             self.bridge.call_done.connect(lambda cb, val: cb(val))
             self.bridge.update.connect(self._on_update)
             self.bridge.cuda.connect(self._on_cuda)
+            self.bridge.ai.connect(self._on_ai)
+            self._ai_busy = False
+            self._ai_pct = 0
+            self._ai_cancel = None
             self._cuda_busy = False
             self._nvidia = None
             self.glossary_files = G.available(paths.builtin_glossaries_dir(), paths.user_glossary_file())
@@ -177,6 +217,10 @@ def run_gui(args) -> int:
             self._update_busy = False
             self._tray_hint_shown = False
             self._last_notice = (0.0, "")
+            self._own_rects: list = []
+            self._own_timer = QTimer(self)
+            self._own_timer.timeout.connect(self._update_own_rects)
+            self._own_timer.start(200)
             self._build_tray()
             self.hotkeys = HotkeyManager(lambda name: self.bridge.hotkey.emit(name),
                                          lambda msg: self.bridge.hotkey_error.emit(msg))
@@ -206,10 +250,25 @@ def run_gui(args) -> int:
             self.worker = Worker(lambda: make_engine(s), self._spec(),
                                  on_result=lambda r, k: self.bridge.result.emit(r, k),
                                  on_status=lambda c, t: self.bridge.status.emit(c, t),
-                                 before_capture=self._before_capture, after_capture=self._after_capture)
+                                 before_capture=self._before_capture, after_capture=self._after_capture,
+                                 own_windows=lambda: list(self._own_rects),
+                                 make_llm=make_llm(s))
             self.worker.start()
             if self.running and s.mode == "auto":
                 self.worker.set_auto(True)
+
+        def _update_own_rects(self) -> None:
+            """Где на экране открыты окна самой программы (справка, настройки, меню): их не переводим."""
+            rects = []
+            for w in app.topLevelWidgets():
+                if w is self.overlay or not w.isVisible() or w.isMinimized():
+                    continue
+                r = winutil.window_rect(int(w.winId())) if winutil.IS_WIN else None
+                if r is None:
+                    g, k = w.frameGeometry(), w.devicePixelRatioF()
+                    r = (int(g.left() * k), int(g.top() * k), int((g.right() + 1) * k), int((g.bottom() + 1) * k))
+                rects.append(r)
+            self._own_rects = rects
 
         def _before_capture(self) -> None:
             # Если окно перевода нельзя исключить из снимка (старая Windows или выключено в настройках),
@@ -241,7 +300,8 @@ def run_gui(args) -> int:
             if kind == "full":
                 self._set_status("working", f"Перевожу: {len(res.blocks)} надписей "
                                             f"(распознавание {res.ocr_ms} мс, перевод {res.mt_ms} мс)")
-                if self.settings.mode == "manual" and self._manual_shown and self.settings.manual_hide_s:
+                if self._manual_shown and (self.settings.mode == "manual" or not self.running) \
+                        and self.settings.manual_hide_s:
                     self._manual_timer.start(self.settings.manual_hide_s * 1000)
 
         def _on_status(self, code: str, text: str) -> None:
@@ -258,12 +318,13 @@ def run_gui(args) -> int:
             self.status_changed.emit(code, text)
             self.tray.setToolTip(f"{APP_NAME}\n{text}"[:120])
 
-        def notify(self, text: str, error: bool = False) -> None:
+        def notify(self, text: str, error: bool = False, info: bool = False) -> None:
             now = time.monotonic()
             if self._last_notice[1] == text and now - self._last_notice[0] < 60:
                 return
             self._last_notice = (now, text)
-            self.tray.showMessage(APP_NAME, text, QSystemTrayIcon.Critical if error else QSystemTrayIcon.Warning, 8000)
+            kind = QSystemTrayIcon.Critical if error else QSystemTrayIcon.Information if info else QSystemTrayIcon.Warning
+            self.tray.showMessage(APP_NAME, text, kind, 8000)
 
         # ----- действия -----
         def toggle_running(self) -> None:
@@ -289,16 +350,16 @@ def run_gui(args) -> int:
             self.running_changed.emit(on)
 
         def translate_now(self) -> None:
+            """Перевести экран один раз. Если перевод выключен или режим ручной — перевод показывается,
+            пока не нажать клавишу ещё раз (или не истечёт таймер); слежение за экраном не включается."""
             if not self.worker:
                 return
-            if self.settings.mode == "manual":
+            if self.settings.mode == "manual" or not self.running:
                 if self._manual_shown and self.overlay.isVisible():
                     self._manual_hide()
                     return
                 self._manual_shown = True
                 self.overlay.set_user_hidden(False)
-            elif not self.running:
-                self.set_running(True)
             self._set_status("working", "Распознаю и перевожу…")
             self.worker.translate_now()
 
@@ -322,7 +383,7 @@ def run_gui(args) -> int:
             mon = self._current_monitor()
             self._region_sel = RegionSelector(mon)
             self._region_sel.selected.connect(self._on_region)
-            self._region_sel.cancelled.connect(lambda: self.window and self.window.region_changed())
+            self._region_sel.cancelled.connect(self._on_region_cancel)
             self.overlay.hide()
             self._region_sel.start()
 
@@ -332,10 +393,22 @@ def run_gui(args) -> int:
             self.apply_settings({"region", "area"})
             if self.window:
                 self.window.region_changed()
-            if not self.running:
-                self.set_running(True)
-            elif self.worker:
-                self.worker.translate_now()
+            self.notify(f"Перевожу только выделенную область. Чтобы снова переводить весь экран, нажмите "
+                        f"{self.settings.hk_region} и затем Esc (или «Весь экран» в меню).", info=True)
+            if self.running and self.settings.mode == "auto":
+                self.worker and self.worker.translate_now()
+            else:
+                self._manual_shown = False
+                self.translate_now()
+
+        def _on_region_cancel(self) -> None:
+            if self.settings.area == "region":
+                self.whole_screen()
+                self.notify("Снова перевожу весь экран.", info=True)
+            elif self.window:
+                self.window.region_changed()
+            if self.running or self._manual_shown:
+                self.overlay.show()
 
         def whole_screen(self) -> None:
             self.settings.area = "screen"
@@ -413,8 +486,10 @@ def run_gui(args) -> int:
                 self._update_tray_labels()
             if "glossaries" in keys:
                 self.reload_glossaries()
-            if keys & {"gpu", "cpu_threads"}:
+            if keys & {"gpu", "cpu_threads", "ai", "ai_gpu"}:
                 self.start_worker()
+            if "profile" in keys:
+                self._update_profile_menu()
             if "theme" in keys:
                 theme.apply(app, s.theme)
                 if self.window:
@@ -436,8 +511,84 @@ def run_gui(args) -> int:
             self.glossary_files = G.available(paths.builtin_glossaries_dir(), paths.user_glossary_file())
             gl = G.build(self.glossary_files, self.settings.glossaries)
             if self.worker:
-                self.worker.call(lambda eng: eng.translator.set_glossary(gl))
+                def setg(eng):
+                    eng.translator.set_glossary(gl)
+                    if eng.llm is not None:
+                        eng.llm.set_glossary(gl)
+                self.worker.call(setg)
             self.overlay.clear()
+
+        # ----- профили -----
+        def set_profile(self, name: str) -> None:
+            if name == self.settings.profile:
+                self._update_profile_menu()
+                return
+            old = {k: getattr(self.settings, k) for k in config.PROFILE_KEYS}
+            config.switch_profile(self.settings, name)
+            changed = {k for k in config.PROFILE_KEYS if getattr(self.settings, k) != old[k]} | {"profile"}
+            self.apply_settings(changed)
+            if self.window:
+                self.window.reload_from_settings()
+            from screen_translator.core import llm as L
+            extra = ""
+            if self.settings.ai and not L.available():
+                extra = " ИИ-перевод включится, когда вы скачаете модель (Настройки → Перевод)."
+            self.notify(f"Профиль «{config.PROFILE_NAMES[name]}».{extra}", info=True)
+
+        def _update_profile_menu(self) -> None:
+            for k, a in self.act_profiles.items():
+                a.setChecked(k == self.settings.profile)
+
+        # ----- ИИ-перевод -----
+        def ai_state_now(self) -> tuple[str, str, int]:
+            from screen_translator.core import llm as L
+            if self._ai_busy:
+                return "downloading", "Скачиваю модель ИИ…", self._ai_pct
+            if L.server_exe() is None:
+                return "unsupported", "В этой сборке нет ИИ-переводчика.", 0
+            if L.model_path() is None:
+                return "available", "Модель ИИ не скачана (≈2,5 ГБ).", 0
+            return "installed", "Модель ИИ скачана.", 0
+
+        def install_ai(self) -> None:
+            from screen_translator.core import llm as L
+            if self._ai_busy:
+                return
+            self._ai_busy = True
+            self._ai_cancel = threading.Event()
+            self.ai_state.emit("downloading", "Скачиваю модель ИИ…", 0)
+
+            def job():
+                try:
+                    L.download_model(lambda pct: self.bridge.ai.emit(
+                        "downloading", f"Скачиваю модель ИИ… {pct} % (≈2,5 ГБ)", pct), self._ai_cancel)
+                except Exception as e:  # noqa: BLE001
+                    log.exception("модель ИИ")
+                    self.bridge.ai.emit("error", str(e), 0)
+                    return
+                self.bridge.ai.emit("installed", "Модель ИИ скачана.", 100)
+            threading.Thread(target=job, daemon=True, name="ai-download").start()
+
+        def cancel_ai(self) -> None:
+            if self._ai_busy and self._ai_cancel:
+                self._ai_cancel.set()
+
+        def _on_ai(self, state: str, text: str, pct: int) -> None:
+            self._ai_pct = pct
+            if state in ("installed", "error"):
+                self._ai_busy = False
+            if state == "installed":
+                if not self.settings.ai:
+                    self.settings.ai = True
+                    self.apply_settings({"ai"})
+                    if self.window:
+                        self.window.reload_from_settings()
+                else:
+                    self.start_worker()
+                self.notify("Модель ИИ скачана: перевод будет уточняться ИИ.", info=True)
+            elif state == "error":
+                self.notify(text, error=True)
+            self.ai_state.emit(state, text, pct)
 
         def save_user_glossary(self, terms: dict[str, str]) -> None:
             f = next((f for f in self.glossary_files if f.id == "user"), None)
@@ -490,6 +641,15 @@ def run_gui(args) -> int:
             self.act_hide = m.addAction("Спрятать перевод", self.toggle_hidden)
             self.act_hide.setCheckable(True)
             m.addSeparator()
+            prof = m.addMenu("Профиль")
+            g0 = QActionGroup(m)
+            self.act_profiles = {}
+            for key in config.PROFILES:
+                a = prof.addAction(config.PROFILE_NAMES[key], lambda k=key: self.set_profile(k))
+                a.setCheckable(True)
+                g0.addAction(a)
+                self.act_profiles[key] = a
+            self._update_profile_menu()
             mode = m.addMenu("Режим")
             g = QActionGroup(m)
             self.act_mode_auto = mode.addAction("Автоматически", lambda: self._set_mode("auto"))
@@ -571,7 +731,14 @@ def run_gui(args) -> int:
             self.window.activateWindow()
 
         def show_help(self) -> None:
-            HelpDialog(self.settings, self.window).exec()
+            # Не модальное окно: пока открыта справка, можно пользоваться и настройками, и меню.
+            if getattr(self, "_help", None) is not None and self._help.isVisible():
+                self._help.raise_()
+                self._help.activateWindow()
+                return
+            self._help = HelpDialog(self.settings, None)
+            self._help.setModal(False)
+            self._help.show()
 
         # ----- обновления -----
         def check_updates(self, manual: bool) -> None:
@@ -768,6 +935,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--minimized", action="store_true", help="запуститься свёрнутым в трей")
     ap.add_argument("--selftest", metavar="IMAGE", help="распознать и перевести картинку без окон")
     ap.add_argument("--out", help="куда сохранить результат --selftest (JSON)")
+    ap.add_argument("--ai", action="store_true", help="в --selftest проверить и ИИ-переводчик")
     ap.add_argument("--smoke", type=float, default=0, help="открыть окна, показать пример и выйти через N секунд")
     ap.add_argument("--shot", help="сохранить снимок окна при --smoke")
     ap.add_argument("--update-now", action="store_true", help="проверить и поставить обновление без вопросов")
@@ -780,5 +948,5 @@ def main(argv: list[str] | None = None) -> int:
     setup_logging(args.verbose)
     log.info("%s %s запущен (%s)", APP_NAME, __version__, sys.platform)
     if args.selftest:
-        return selftest(args.selftest, args.out)
+        return selftest(args.selftest, args.out, args.ai)
     return run_gui(args)

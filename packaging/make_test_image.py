@@ -28,6 +28,8 @@ for line in ["While marching along, a lone merchant with his packhorse",
     y += 30
 d.text((330, 330), "Melee Defense + 15", font=font(22), fill=(120, 200, 120))
 d.text((330, 370), "Ranged Defense + 25", font=font(22), fill=(120, 200, 120))
+# Русская строка с английскими словами (как в справке программы) — её переводить не нужно.
+d.text((330, 420), "Включите режим «Borderless Windowed» (Options → Video).", font=font(20), fill=(200, 200, 200))
 d.rectangle([400, 470, 880, 520], fill=(90, 40, 30), outline=(170, 120, 60), width=2)
 d.text((640, 495), "Not interested.", font=font(24), fill=(240, 200, 90), anchor="mm")
 img.save(sys.argv[1] if len(sys.argv) > 1 else "test.png")

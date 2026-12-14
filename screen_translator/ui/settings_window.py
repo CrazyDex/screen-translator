@@ -151,6 +151,64 @@ class SettingsWindow(QWidget):
         w = QWidget()
         v = QVBoxLayout(w)
 
+        g = QGroupBox("Профиль")
+        gl = QVBoxLayout(g)
+        row = QHBoxLayout()
+        self.prof_games = tip(QRadioButton("Игры"),
+                              "Быстро: программа сама следит за экраном, словарь игры включён.\n"
+                              "Для мощного компьютера с видеокартой.")
+        self.prof_reading = tip(QRadioButton("Сайты и программы"),
+                                "Перевод по горячей клавише и ИИ-переводчик: медленнее, но качественнее.\n"
+                                "Подходит и для слабых компьютеров: пока ИИ думает, виден быстрый перевод.")
+        bgp = QButtonGroup(w)
+        bgp.addButton(self.prof_games)
+        bgp.addButton(self.prof_reading)
+        (self.prof_games if self.s.profile == "games" else self.prof_reading).setChecked(True)
+        self.prof_games.toggled.connect(lambda on: None if self._loading else self.ctl.set_profile(
+            "games" if on else "reading"))
+        row.addWidget(self.prof_games)
+        row.addWidget(self.prof_reading)
+        row.addStretch(1)
+        gl.addLayout(row)
+        gl.addWidget(muted("Каждый профиль запоминает свои настройки: режим, показ, словари, ИИ. "
+                           "Переключать можно и из меню значка в трее."))
+        v.addWidget(g)
+
+        g = QGroupBox("ИИ-переводчик")
+        gl = QVBoxLayout(g)
+        self.ai_check = tip(QCheckBox("Уточнять перевод ИИ (TranslateGemma от Google)"),
+                            "Сначала появляется быстрый перевод, через секунду-другую его заменяет перевод ИИ:\n"
+                            "связнее, естественнее, лучше справляется со сложными фразами. Работает без интернета.\n"
+                            "На видеокарте — около секунды на абзац, на процессоре — 3–20 секунд.")
+        self.ai_check.setChecked(self.s.ai)
+        self.ai_check.toggled.connect(lambda on: self._set("ai", on))
+        gl.addWidget(self.ai_check)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("ИИ работает на:"))
+        self.ai_gpu = tip(QComboBox(), "Видеокарта — быстро, но занимает ≈3 ГБ видеопамяти (игре остаётся меньше).\n"
+                                       "Процессор — медленно, зато видеокарта свободна.")
+        self.ai_gpu.addItems(["Выбрать самому (видеокарта, если есть)", "Видеокарте", "Процессоре"])
+        self.ai_gpu.setCurrentIndex(["auto", "on", "off"].index(self.s.ai_gpu))
+        self.ai_gpu.currentIndexChanged.connect(lambda i: self._set("ai_gpu", ["auto", "on", "off"][i]))
+        row.addWidget(self.ai_gpu)
+        row.addStretch(1)
+        gl.addLayout(row)
+        row = QHBoxLayout()
+        self.ai_btn = tip(QPushButton("Скачать модель ИИ (≈2,5 ГБ)"),
+                          "Модель скачивается один раз с Hugging Face и проверяется по контрольной сумме.\n"
+                          "Если интернет оборвётся, загрузка продолжится с того же места.")
+        self.ai_btn.clicked.connect(self.ctl.install_ai)
+        self.ai_lbl = muted("")
+        row.addWidget(self.ai_btn)
+        row.addWidget(self.ai_lbl, 1)
+        gl.addLayout(row)
+        self.ai_bar = QProgressBar()
+        self.ai_bar.hide()
+        gl.addWidget(self.ai_bar)
+        v.addWidget(g)
+        self.ctl.ai_state.connect(self.on_ai_state)
+        self.on_ai_state(*self.ctl.ai_state_now())
+
         g = QGroupBox("Когда переводить")
         gl = QVBoxLayout(g)
         self.mode_auto = tip(QRadioButton("Автоматически — программа сама следит за экраном"),
@@ -648,6 +706,16 @@ class SettingsWindow(QWidget):
         self.upd_install.setEnabled(state == "available")
         self.upd_btn.setEnabled(state not in ("checking", "downloading", "installing"))
 
+    def on_ai_state(self, state: str, text: str, progress: int = 0) -> None:
+        self.ai_btn.setVisible(state in ("available", "error"))
+        self.ai_lbl.setText(text)
+        self.ai_bar.setVisible(state == "downloading")
+        if state == "downloading":
+            self.ai_bar.setValue(progress)
+        ok = state != "unsupported"
+        self.ai_check.setEnabled(ok)
+        self.ai_gpu.setEnabled(ok)
+
     def on_cuda_state(self, state: str, text: str, progress: int = 0) -> None:
         """state: hidden (нет NVIDIA) / available / downloading / installed / error."""
         self.cuda_btn.setVisible(state in ("available", "error"))
@@ -703,6 +771,10 @@ class SettingsWindow(QWidget):
         self.gpu.setCurrentIndex(["auto", "on", "off"].index(self.s.gpu))
         self.threads.setValue(self.s.cpu_threads)
         self.conf.setValue(round(self.s.min_confidence * 100))
+        (self.prof_games if self.s.profile == "games" else self.prof_reading).setChecked(True)
+        self.ai_check.setChecked(self.s.ai)
+        self.ai_gpu.setCurrentIndex(["auto", "on", "off"].index(self.s.ai_gpu))
+        (self.area_region if self.s.area == "region" and self.s.region else self.area_screen).setChecked(True)
         i = self.monitor.findData(self.s.monitor)
         self.monitor.setCurrentIndex(max(0, i))
         self._loading = False

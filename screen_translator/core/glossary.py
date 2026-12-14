@@ -72,6 +72,7 @@ class GlossaryFile:
     proper: list[str] = field(default_factory=list)          # имена собственные: внутри фразы с заглавной
     inline_phrases: bool = True        # менять термины из 2+ слов и внутри предложений
     exact_only: list[str] = field(default_factory=list)  # фразы, которые менять только целиком
+    hints: dict[str, str] = field(default_factory=dict)  # только подсказки ИИ-переводчику (быстрый их не видит)
     path: Path | None = None
 
     @classmethod
@@ -91,7 +92,8 @@ class GlossaryFile:
                    inline=strmap("inline"), fixes=strmap("fixes"), inline_cs=strmap("inline_cs"),
                    rewrite=strmap("rewrite"), proper=[str(x) for x in raw.get("proper") or []],
                    inline_phrases=bool(raw.get("inline_phrases", True)),
-                   exact_only=[str(x) for x in raw.get("exact_only") or []], path=Path(path))
+                   exact_only=[str(x) for x in raw.get("exact_only") or []], hints=strmap("hints"),
+                   path=Path(path))
 
     def save(self, path: Path | None = None) -> None:
         path = Path(path or self.path)
@@ -100,7 +102,7 @@ class GlossaryFile:
                 "terms": dict(sorted(self.terms.items(), key=lambda kv: kv[0].casefold())),
                 "inline": self.inline, "inline_cs": self.inline_cs, "rewrite": self.rewrite,
                 "fixes": self.fixes, "proper": self.proper, "inline_phrases": self.inline_phrases,
-                "exact_only": self.exact_only}
+                "exact_only": self.exact_only, "hints": self.hints}
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
         tmp.replace(path)
@@ -115,6 +117,7 @@ class Glossary:
         inline: dict[str, tuple[str, str]] = {}
         inline_cs: dict[str, str] = {}
         rewrite: dict[str, str] = {}
+        llm_hints: dict[str, str] = {}
         self.proper: set[str] = set()
         self.fixes: list[tuple[str, str]] = []
         for f in self.files:
@@ -130,6 +133,7 @@ class Glossary:
                 self.exact.setdefault(norm(k), v)
                 inline_cs[k] = v
             rewrite.update(f.rewrite)
+            llm_hints.update(f.hints)
             self.proper |= {norm(x) for x in f.proper}
             self.fixes += list(f.fixes.items())
         # Длинные термины — первыми: «Ancient Honor Guard» раньше, чем «Honor Guard».
@@ -150,8 +154,11 @@ class Glossary:
         self._rewrite = [(re.compile(rf"(?<![\w'-]){_term_pattern(k)}(?![\w-])"), v)
                          for k, v in sorted(rewrite.items(), key=lambda kv: -len(kv[0]))]
         self.fixes.sort(key=lambda kv: -len(kv[0]))
+        self._hints = [(re.compile(rf"(?<![\w'-]){_term_pattern(k)}(?![\w-])", re.IGNORECASE), k, v)
+                       for k, v in llm_hints.items()]
         self.version = hashlib.sha1(json.dumps([self.exact, self._inline, sorted(inline_cs.items()),
-                                                sorted(rewrite.items()), self.fixes], ensure_ascii=False,
+                                                sorted(rewrite.items()), self.fixes, sorted(llm_hints.items())],
+                                               ensure_ascii=False,
                                                sort_keys=True).encode()).hexdigest()[:12]
 
     def __len__(self) -> int:
@@ -200,6 +207,29 @@ class Glossary:
         for rx, repl in self._rewrite:
             text = rx.sub(repl, text)
         return text, found
+
+    def hints(self, text: str) -> list[tuple[str, str]]:
+        """Термины словаря, встретившиеся в тексте: (английский, русский) — подсказка для ИИ-переводчика."""
+        out: dict[str, str] = {}
+        if self._inline_re:
+            for m in self._inline_re.finditer(text):
+                src = m.group("t")
+                out.setdefault(" ".join(src.split()), self._inline_map[norm(src)])
+        if self._cs_re:
+            for m in self._cs_re.finditer(text):
+                src = " ".join(m.group("t").split())
+                out.setdefault(src, self._cs_map.get(src) or self._cs_map.get(m.group("t"), ""))
+        for rx, _ in self._rewrite:
+            for m in rx.finditer(text):
+                src = " ".join(m.group(0).split())
+                ru = self.exact.get(norm(src))
+                if ru:
+                    out.setdefault(src, ru)
+        for rx, k, v in self._hints:
+            m = rx.search(text)
+            if m:
+                out.setdefault(" ".join(m.group(0).split()), v)
+        return [(k, v) for k, v in out.items() if v]
 
     def rewrite_only(self, sentence: str) -> str:
         for rx, repl in self._rewrite:

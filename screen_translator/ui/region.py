@@ -57,7 +57,7 @@ class RegionSelector(QWidget):
         p.setFont(f)
         p.setPen(QColor(255, 255, 255))
         p.drawText(self.rect().adjusted(0, 40, 0, 0), Qt.AlignHCenter | Qt.AlignTop,
-                   "Выделите мышью область, которую нужно переводить.  Esc — отмена")
+                   "Выделите мышью область, которую нужно переводить.\nEsc или правая кнопка мыши — переводить весь экран")
         p.end()
 
     def mousePressEvent(self, e):  # noqa: N802

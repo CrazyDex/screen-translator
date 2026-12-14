@@ -18,6 +18,8 @@ concurrency:
 
 env:
   MODEL_KEY: mt-opus-mt-tc-big-en-ru-ct2-int8-v1
+  AI_MODEL_KEY: ai-translategemma-4b-it-q4km-v1
+  AI_MODEL_URL: https://huggingface.co/mradermacher/translategemma-4b-it-GGUF/resolve/main/translategemma-4b-it.Q4_K_M.gguf
   PYTHONUTF8: "1"
 
 jobs:
@@ -70,6 +72,7 @@ jobs:
           python -m pip install -q --upgrade pip
           pip install -q -r packaging/requirements-windows.txt pyinstaller pytest
           python -c "from rapidocr import RapidOCR; RapidOCR()"   # скачать модели распознавания в пакет
+          python -c "from screen_translator.core.ocr import Ocr; o = Ocr(gpu='off'); assert o._ru_rec is not None"   # + модель для русского текста
           pip list | grep -i -E "pyside|ctranslate|onnx|rapidocr|numpy|pyinstaller"
 
       - name: Тесты
@@ -85,6 +88,44 @@ jobs:
           cp screen_translator/VERSION dist/ScreenTranslator/VERSION
           mkdir -p dist/ScreenTranslator/models && cp -r models/opus-mt-tc-big-en-ru dist/ScreenTranslator/models/
           du -sh dist/ScreenTranslator dist/ScreenTranslator/_internal dist/ScreenTranslator/models
+
+      - name: ИИ-переводчик llama.cpp (сборка Vulkan)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=$(gh api repos/ggml-org/llama.cpp/releases/latest --jq .tag_name)
+          ASSET=$(gh api repos/ggml-org/llama.cpp/releases/tags/$TAG --jq '.assets[].name' | grep -E '^llama-.*-bin-win-vulkan-x64\.zip$' | head -1)
+          echo "::notice::llama.cpp $TAG ($ASSET)"
+          gh release download "$TAG" --repo ggml-org/llama.cpp --pattern "$ASSET" --dir /tmp/llama
+          mkdir -p dist/ScreenTranslator/llm
+          unzip -q -o "/tmp/llama/$ASSET" -d /tmp/llama/x
+          SRV=$(find /tmp/llama/x -name llama-server.exe | head -1); D=$(dirname "$SRV")
+          cp "$D"/llama-server.exe "$D"/*.dll dist/ScreenTranslator/llm/
+          cp "$D"/LICENSE* dist/ScreenTranslator/llm/ 2>/dev/null || true
+          echo "$TAG" > dist/ScreenTranslator/llm/VERSION
+          ls dist/ScreenTranslator/llm; du -sh dist/ScreenTranslator/llm
+          ./dist/ScreenTranslator/llm/llama-server.exe --list-devices || true
+
+      - name: Модель ИИ (кэш)
+        id: aimodel
+        uses: actions/cache/restore@v4
+        with:
+          path: ai-model
+          key: ${{ env.AI_MODEL_KEY }}
+
+      - name: Скачать модель ИИ
+        if: steps.aimodel.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ai-model
+          for i in 1 2 3 4 5; do curl -fL --retry 5 -C - -o ai-model/model.gguf "$AI_MODEL_URL" && break; sleep 20; done
+          echo "81200d03e843d2ec1ece6eeafe7d13cb6e5211e1fcd336ade55790b683a08330  ai-model/model.gguf" | sha256sum -c -
+
+      - name: Сохранить модель ИИ в кэш
+        if: steps.aimodel.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ai-model
+          key: ${{ env.AI_MODEL_KEY }}
 
       - name: Самопроверка собранной программы
         run: |
@@ -105,8 +146,26 @@ jobs:
               print(f"::notice::{k} → {v}")
           assert ru.get("Melee Defense + 15") == "Защита в ближнем бою + 15", ru
           assert any("каплевидный щит" in v.lower() for v in ru.values()), ru
+          assert not any("Borderless" in k or "ключ" in k for k in ru), ("русская строка переведена", ru)
           PY
           test $code -eq 0
+
+      - name: Самопроверка ИИ-переводчика (процессор)
+        timeout-minutes: 20
+        env:
+          ST_LLM_MODEL: ${{ github.workspace }}/ai-model/model.gguf
+        run: |
+          ./dist/ScreenTranslator/ScreenTranslator.exe --selftest test.png --ai --out selftest-ai.json
+          tail -5 "$APPDATA/ScreenTranslator/llm-server.log" || true
+          python - <<'PY'
+          import json
+          d = json.load(open("selftest-ai.json", encoding="utf-8"))["ai"]
+          print(f'::notice::ИИ: запуск {d["start_s"]} с, перевод {d["ms"]} мс ({d["device"]})')
+          for b in d["blocks"]:
+              print(f'::notice::ИИ: {b["en"]} → {b["ru"]}')
+          ru = {b["en"]: b["ru"] for b in d["blocks"]}
+          assert any(v and "каплевидный щит" in v.lower() for v in ru.values()), ru
+          PY
 
       - name: Проверка окон (оверлей и настройки)
         continue-on-error: true

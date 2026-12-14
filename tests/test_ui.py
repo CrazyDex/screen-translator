@@ -64,6 +64,7 @@ def test_settings_window_builds(qapp, monkeypatch):
         update_state = Signal(str, str, int)
         settings_replaced = Signal()
         cuda_state = Signal(str, str, int)
+        ai_state = Signal(str, str, int)
 
         def __init__(self):
             super().__init__()
@@ -78,6 +79,9 @@ def test_settings_window_builds(qapp, monkeypatch):
 
         def cuda_state_now(self):
             return "available", "Найдена видеокарта NVIDIA", 0
+
+        def ai_state_now(self):
+            return "available", "Модель ИИ не скачана (≈2,5 ГБ).", 0
 
         def __getattr__(self, name):  # остальные действия не нужны
             return lambda *a, **k: None
@@ -97,3 +101,5 @@ def test_settings_window_builds(qapp, monkeypatch):
     assert w.mode_auto.isChecked()
     ctl.cuda_state.emit("downloading", "Скачиваю… 40 %", 40)
     assert w.cuda_bar.value() == 40 and not w.cuda_btn.isVisibleTo(w)
+    ctl.ai_state.emit("downloading", "Скачиваю модель ИИ… 10 %", 10)
+    assert w.ai_bar.value() == 10 and not w.ai_btn.isVisibleTo(w)

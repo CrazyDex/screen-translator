@@ -1250,5 +1250,21 @@
   "Davkul",
   "Ijirok",
   "Gilder"
- ]
+ ],
+ "hints": {
+  "packhorse": "вьючная лошадь",
+  "sellsword": "наёмник",
+  "sellswords": "наёмники",
+  "mercenary company": "отряд наёмников",
+  "crowns": "кроны",
+  "brothers": "братья",
+  "the company": "отряд",
+  "warband": "отряд",
+  "renown": "известность",
+  "militia": "ополчение",
+  "noble house": "благородный дом",
+  "tiles": "клетки",
+  "action points": "очки действия",
+  "hitpoints": "очки здоровья"
+ }
 }
