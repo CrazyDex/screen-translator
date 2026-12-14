@@ -23,7 +23,7 @@ _NAMED = {
     "SPACE": 0x20, "TAB": 0x09, "ENTER": 0x0D, "RETURN": 0x0D, "ESC": 0x1B, "ESCAPE": 0x1B, "BACKSPACE": 0x08,
     "INS": 0x2D, "INSERT": 0x2D, "DEL": 0x2E, "DELETE": 0x2E, "HOME": 0x24, "END": 0x23,
     "PGUP": 0x21, "PAGEUP": 0x21, "PGDOWN": 0x22, "PAGEDOWN": 0x22, "LEFT": 0x25, "UP": 0x26, "RIGHT": 0x27,
-    "DOWN": 0x28, "PAUSE": 0x13, "PRINT": 0x2C, "SCROLLLOCK": 0x91, "`": 0xC0, "~": 0xC0, "-": 0xBD, "=": 0xBB,
+    "DOWN": 0x28, "PAUSE": 0x13, "CAPSLOCK": 0x14, "CAPS": 0x14, "PRINT": 0x2C, "SCROLLLOCK": 0x91, "`": 0xC0, "~": 0xC0, "-": 0xBD, "=": 0xBB,
     "[": 0xDB, "]": 0xDD, ";": 0xBA, "'": 0xDE, ",": 0xBC, ".": 0xBE, "/": 0xBF, "\\": 0xDC,
 }
 _MODS = {"CTRL": MOD_CONTROL, "CONTROL": MOD_CONTROL, "ALT": MOD_ALT, "SHIFT": MOD_SHIFT, "WIN": MOD_WIN, "META": MOD_WIN}
@@ -64,8 +64,13 @@ def _vk(u: str) -> int | None:
     return _NAMED.get(u)
 
 
+HOLD_KEYS = ["", "CapsLock", "`", "Insert", "Pause", "ScrollLock"] + [f"F{i}" for i in range(1, 13)]
+
+
 class HotkeyManager:
-    """set({"translate": "Ctrl+Alt+T", ...}) — заменить набор; on_press(имя) — колбэк из потока клавиш."""
+    """set({"translate": "Ctrl+Alt+T", ...}) — заменить набор; on_press(имя) — колбэк из потока клавиш.
+    Привязка с именем "hold" — одна клавиша без модификаторов: при нажатии приходит "hold",
+    при отпускании "hold_up" (перевод, пока клавиша зажата). Работает только через перехват."""
 
     def __init__(self, on_press: Callable[[str], None], on_error: Callable[[str], None] | None = None):
         self.on_press = on_press
@@ -122,6 +127,7 @@ class HotkeyManager:
 
         table: dict[tuple[int, int], str] = {}
         down: set[int] = set()
+        hold = {"vk": 0, "down": False}
 
         def mods_now() -> int:
             m = 0
@@ -140,6 +146,15 @@ class HotkeyManager:
                 if code == 0 and table:
                     kb = ctypes.cast(lparam, ctypes.POINTER(KBD)).contents
                     vk = kb.vkCode
+                    if hold["vk"] and vk == hold["vk"] and not (kb.flags & 0x10):  # 0x10 — нажатие от программы
+                        if wparam in (0x100, 0x104):
+                            if not hold["down"]:
+                                hold["down"] = True
+                                self._fire("hold")
+                        elif wparam in (0x101, 0x105):
+                            hold["down"] = False
+                            self._fire("hold_up")
+                        return 1                         # клавишу не пускаем дальше (игра, Caps Lock не включается)
                     if wparam in (0x100, 0x104):        # WM_KEYDOWN, WM_SYSKEYDOWN
                         if vk in down:
                             return 1                     # автоповтор зажатой клавиши — тоже не пускаем в игру
@@ -168,11 +183,19 @@ class HotkeyManager:
                 user32.UnregisterHotKey(None, i)
             ids.clear()
             table.clear()
+            hold["vk"] = 0
             self.failed = []
             with self._lock:
                 wanted = dict(self._wanted)
             bad = []
             for n, (name, seq) in enumerate(wanted.items(), start=1):
+                if name == "hold":
+                    vk = _vk(seq.strip().upper()) if seq else None
+                    if seq and (vk is None or not hook):
+                        bad.append(f"{seq} (удержание клавиши не работает)")
+                    elif vk:
+                        hold["vk"] = vk
+                    continue
                 p = parse(seq)
                 if not p:
                     if seq:

@@ -263,3 +263,14 @@ def test_install_model_file_checks_size(tmp_path, monkeypatch):
     f.write_bytes(b"123")
     with pytest.raises(UpdateError):
         L.install_model_file(f)
+
+
+def test_hold_key_setting():
+    from screen_translator import config
+    from screen_translator.ui.hotkeys import HOLD_KEYS, _vk
+    s = config.Settings()
+    assert s.hk_hold == "CapsLock" and _vk("CAPSLOCK") == 0x14
+    s.hk_hold = "Ctrl+Q"
+    assert s.normalized().hk_hold == "CapsLock"  # только одна клавиша из списка
+    for k in HOLD_KEYS:
+        assert k == "" or _vk(k.upper()) is not None

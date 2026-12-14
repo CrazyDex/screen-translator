@@ -479,12 +479,22 @@ class SettingsWindow(QWidget):
             clr.clicked.connect(lambda _=False, k=key, e=ed: (e.clear(), self._on_hotkey(k, e)))
             f.addRow(label + ":", self._pair(ed, clr))
             self.hk_edits[key] = ed
+        from screen_translator.ui.hotkeys import HOLD_KEYS
+        self.hold_combo = QComboBox()
+        for k in HOLD_KEYS:
+            self.hold_combo.addItem({"": "нет", "`": "` (Ё)"}.get(k, k), k)
+        self.hold_combo.setCurrentIndex(max(0, self.hold_combo.findData(self.s.hk_hold)))
+        tip(self.hold_combo, "Зажмите клавишу — экран переведётся, и перевод виден, пока клавиша зажата.\n"
+                             "Отпустили — перевод исчез. Удобно в играх: глянуть перевод и вернуться к игре.\n"
+                             "Клавиша не доходит до игры (Caps Lock при этом не включается).")
+        self.hold_combo.currentIndexChanged.connect(lambda _i: self._set("hk_hold", self.hold_combo.currentData()))
+        f.addRow("Перевод, пока клавиша зажата:", self.hold_combo)
         v.addWidget(g)
         self.hk_note = muted("")
         v.addWidget(self.hk_note)
         if sys.platform != "win32":
             self.hk_note.setText("Глобальные горячие клавиши работают только в Windows. Здесь используйте меню в трее.")
-        reset = tip(QPushButton("Вернуть стандартные"), "Ctrl+Alt+T, Ctrl+Alt+A, Ctrl+Alt+R, Ctrl+Alt+H, Ctrl+Alt+M")
+        reset = tip(QPushButton("Вернуть стандартные"), "Ctrl+Alt+T, Ctrl+Alt+A, Ctrl+Alt+R, Ctrl+Alt+H, Ctrl+Alt+M, удержание — CapsLock")
         reset.clicked.connect(self._reset_hotkeys)
         v.addWidget(reset, 0, Qt.AlignLeft)
         v.addWidget(muted("Совет: выбирайте сочетания с Ctrl+Alt или Ctrl+Shift — их почти не используют игры."))
@@ -514,7 +524,9 @@ class SettingsWindow(QWidget):
         for key, ed in self.hk_edits.items():
             setattr(self.s, key, getattr(d, key))
             ed.setKeySequence(QKeySequence(getattr(d, key)))
-        self.changed(*self.hk_edits.keys())
+        self.s.hk_hold = d.hk_hold
+        self.hold_combo.setCurrentIndex(max(0, self.hold_combo.findData(d.hk_hold)))
+        self.changed(*self.hk_edits.keys(), "hk_hold")
 
     def on_hotkey_error(self, text: str) -> None:
         self.hk_note.setText(text)

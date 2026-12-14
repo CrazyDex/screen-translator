@@ -247,6 +247,7 @@ def run_gui(args) -> int:
             self._apply_overlay_settings()
             self._hidden_for_capture = False
             self._manual_shown = False
+            self._holding = self._hold_shown = False
             self._manual_timer = QTimer(self)
             self._manual_timer.setSingleShot(True)
             self._manual_timer.timeout.connect(self._manual_hide)
@@ -408,14 +409,14 @@ def run_gui(args) -> int:
                 self.overlay.setWindowOpacity(1.0)
 
         def _on_result(self, res: Result, kind: str) -> None:
-            if not self.running and not self._manual_shown:
-                return
+            if (not self.running or self.settings.mode == "manual") and not self._manual_shown:
+                return  # перевод выключен, ручной режим и перевод уже спрятан (клавишу удержания отпустили)
             self.overlay.show_result(res)
             if kind == "full":
                 self._set_status("working", f"Перевожу: {len(res.blocks)} надписей "
                                             f"(распознавание {res.ocr_ms} мс, перевод {res.mt_ms} мс)")
                 if self._manual_shown and (self.settings.mode == "manual" or not self.running) \
-                        and self.settings.manual_hide_s:
+                        and self.settings.manual_hide_s and not self._hold_shown:
                     self._manual_timer.start(self.settings.manual_hide_s * 1000)
 
         def _on_status(self, code: str, text: str) -> None:
@@ -752,11 +753,34 @@ def run_gui(args) -> int:
         def _register_hotkeys(self) -> None:
             s = self.settings
             self.hotkeys.set({"translate": s.hk_translate, "toggle": s.hk_toggle_auto, "region": s.hk_region,
-                              "hide": s.hk_hide, "display": s.hk_display})
+                              "hide": s.hk_hide, "display": s.hk_display, "hold": s.hk_hold})
 
         def _on_hotkey(self, name: str) -> None:
             {"translate": self.translate_now, "toggle": self.toggle_running, "region": self.select_region,
-             "hide": self.toggle_hidden, "display": self.toggle_display}.get(name, lambda: None)()
+             "hide": self.toggle_hidden, "display": self.toggle_display,
+             "hold": self.hold_start, "hold_up": self.hold_end}.get(name, lambda: None)()
+
+        def hold_start(self) -> None:
+            """Клавиша удержания нажата: перевести экран и показывать перевод, пока её держат."""
+            self._holding = True
+            if not self.worker:
+                return
+            if self.running and self.settings.mode == "auto":
+                self.overlay.set_user_hidden(False)  # перевод и так идёт — просто показать
+                self.act_hide.setChecked(False)
+                return
+            self._hold_shown = True
+            self._manual_timer.stop()
+            self._manual_shown = True
+            self.overlay.set_user_hidden(False)
+            self._set_status("working", "Распознаю и перевожу…")
+            self.worker.translate_now()
+
+        def hold_end(self) -> None:
+            self._holding = False
+            if self._hold_shown:
+                self._hold_shown = False
+                self._manual_hide()
 
         def _on_hotkey_error(self, msg: str) -> None:
             self.notify(msg)

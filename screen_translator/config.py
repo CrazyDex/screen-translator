@@ -59,6 +59,7 @@ class Settings:
     hk_region: str = "Ctrl+Alt+R"
     hk_hide: str = "Ctrl+Alt+H"
     hk_display: str = "Ctrl+Alt+M"
+    hk_hold: str = "CapsLock"          # перевод, пока клавиша зажата (одна клавиша; "" — выключено)
 
     # Перевод и словари
     glossaries: dict[str, bool] = field(default_factory=lambda: {"general": True, "battle_brothers": True})
@@ -120,6 +121,9 @@ class Settings:
                 self.region = None
         if not isinstance(self.glossaries, dict):
             self.glossaries = dict(d.glossaries)
+        from screen_translator.ui.hotkeys import HOLD_KEYS
+        if self.hk_hold not in HOLD_KEYS:
+            self.hk_hold = d.hk_hold
         for k in ("hk_translate", "hk_toggle_auto", "hk_region", "hk_hide", "hk_display"):
             if not isinstance(getattr(self, k), str):
                 setattr(self, k, getattr(d, k))
