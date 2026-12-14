@@ -376,8 +376,11 @@ def source_px(lines: list[tuple[str, float]], line_h: float) -> float:
     for t, w in lines:
         t = t.strip()
         w100 = fm.horizontalAdvance(t) if len(t) >= 4 else 0
-        if w100 > 0:
-            (long_ws if len(t) >= 12 else short_ws).append(w / w100 * 100 * 0.97)
+        est = w / w100 * 100 * 0.97 if w100 > 0 else 0
+        # Оценка по ширине правдоподобна, только если близка к высоте рамки (иначе OCR склеил
+        # или обрезал строку, или шрифт в системе не нашёлся) — тогда верим высоте.
+        if 0.35 * line_h <= est <= 1.2 * line_h:
+            (long_ws if len(t) >= 12 else short_ws).append(est)
     if long_ws:
         # Длинная строка: ширина надёжна, а рамка OCR бывает и тесной (python.org), и с полями (Википедия).
         long_ws.sort()

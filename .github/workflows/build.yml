@@ -90,6 +90,13 @@ jobs:
             exit 1
           fi
 
+      - name: Шрифт перевода (диагностика)
+        shell: bash
+        run: |
+          for plat in offscreen windows; do
+            QT_QPA_PLATFORM=$plat python -c "from PySide6.QtWidgets import QApplication; a=QApplication([]); from PySide6.QtGui import QFont, QFontMetricsF; from screen_translator.ui.overlay import FONT_FAMILY, source_px; f=QFont(FONT_FAMILY); f.setPixelSize(100); print('::notice::$plat', FONT_FAMILY, QFontMetricsF(f).horizontalAdvance('trains in the state'), round(source_px([('trains in the state of Alaska. The railroad mainline runs between Seward on the southern coast and', 763.0)], 27), 1))" || true
+          done
+
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x86
