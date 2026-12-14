@@ -1,6 +1,6 @@
 """Проверка показа внутри игры на Windows (CI): тестовая OpenGL-программа, подключение, кадр, перевод.
 
-    python packaging/test_ingame.py <папка с gltest32.exe, st_inject32.exe, stoverlay32.dll> [32|64]
+    python packaging/check_ingame.py <папка с gltest32.exe, st_inject32.exe, stoverlay32.dll> [32|64]
 """
 import queue
 import subprocess

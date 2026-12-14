@@ -107,8 +107,8 @@ jobs:
 
       - name: Проверка показа внутри игры (тестовая OpenGL-программа)
         run: |
-          python packaging/test_ingame.py native/ingame 32
-          python packaging/test_ingame.py native/ingame 64 || echo "::warning::Показ внутри 64-битных игр не прошёл проверку"
+          python packaging/check_ingame.py native/ingame 32
+          python packaging/check_ingame.py native/ingame 64 || echo "::warning::Показ внутри 64-битных игр не прошёл проверку"
 
       - name: Сборка exe (PyInstaller)
         run: |
