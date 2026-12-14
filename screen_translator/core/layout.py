@@ -6,6 +6,7 @@ OCR отдаёт отдельные строки, а переводить по �
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from statistics import median
 
@@ -45,8 +46,19 @@ class Block:
                 max(l.box[2] for l in self.lines), max(l.box[3] for l in self.lines))
 
     @property
+    def centered(self) -> bool:
+        """Строки абзаца выровнены по центру."""
+        pairs = list(zip(self.lines, self.lines[1:]))
+        return bool(pairs) and all(_same_center(a, b) for a, b in pairs) \
+            and any(centered_pair(a, b) for a, b in pairs)
+
+    @property
     def line_h(self) -> float:
         return median(l.h for l in self.lines)
+
+
+_WORD = re.compile(r"[^\W\d_]{3,}")
+_LIST_ITEM = re.compile(r"^(?:\d+(?:\.\d+)*[.)]\s|[•●▪◦·*–-]\s)")
 
 
 def _is_caps(t: str) -> bool:
@@ -61,13 +73,17 @@ def _continues(prev: Line, nxt: Line) -> bool:
     pitch = nxt.box[1] - prev.box[1]  # шаг строк: в абзаце ≈ высота строки, между кнопками заметно больше
     if pitch > 1.4 * h or pitch < 0.5 * h:
         return False
-    if not 0.7 < nxt.h / prev.h < 1.4:  # другой размер шрифта — другой элемент интерфейса
+    if not 0.6 < nxt.h / prev.h < 1.65:  # другой размер шрифта (рамки OCR неточны: индексы, хвосты букв) — другой элемент интерфейса
         return False
     overlap = min(prev.box[2], nxt.box[2]) - max(prev.box[0], nxt.box[0])
     if overlap < 0.3 * min(prev.box[2] - prev.box[0], nxt.box[2] - nxt.box[0]):
         return False
     a, b = prev.text.strip(), nxt.text.strip()
     if not a or not b:
+        return False
+    if not _WORD.search(a) or not _WORD.search(b):  # «467 mi», «752 km», «+15» — не часть абзаца
+        return False
+    if _LIST_ITEM.match(b):  # «3.1. Using…», «• пункт», «- пункт» — новый пункт списка
         return False
     if _is_caps(a) != _is_caps(b):  # ЗАГОЛОВОК над обычным текстом
         return False
@@ -76,12 +92,26 @@ def _continues(prev: Line, nxt: Line) -> bool:
     # перед именем собственным, поэтому правило — только для строк до 7 слов.
     if b[0].isupper() and a[-1].isalnum() and (len(a.split()) <= 7 or a[-1].isdigit()):
         return False
-    # Перенесённая строка доходит до правого края колонки.
-    if prev.box[2] < nxt.box[2] - 0.2 * (nxt.box[2] - nxt.box[0]):
+    # Абзац, выровненный по центру (заголовки сайтов): строки с общим центром, последняя короче.
+    if centered_pair(prev, nxt) and b[0].islower() and len(a.split()) >= 5:
+        return True
+    # Перенесённая строка доходит до правого края колонки. Если следующая строка начинается
+    # с маленькой буквы или кавычки, это точно продолжение (заголовки новостей с рваным краем).
+    soft = (b[0].islower() or b[0] in "'\"‘“«") and a[-1] not in ".!?:" and " " in b
+    if not soft and prev.box[2] < nxt.box[2] - 0.2 * (nxt.box[2] - nxt.box[0]):
         return False
     # Абзац выровнен по левому краю. Следующая строка может начинаться левее
     # (текст обтекает картинку), но не правее, иначе это центрированные кнопки.
     return nxt.box[0] - prev.box[0] < 0.6 * h
+
+
+def _same_center(a: Line, b: Line) -> bool:
+    return abs((a.box[0] + a.box[2]) / 2 - (b.box[0] + b.box[2]) / 2) < 0.5 * max(a.h, b.h, 1.0)
+
+
+def centered_pair(a: Line, b: Line) -> bool:
+    """Строки с общим центром, но разным левым краем — текст выровнен по центру."""
+    return _same_center(a, b) and abs(a.box[0] - b.box[0]) > 0.6 * max(a.h, b.h, 1.0)
 
 
 def group_lines(lines: list[Line]) -> list[Block]:

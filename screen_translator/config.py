@@ -46,7 +46,7 @@ class Settings:
     # Как показывать
     display: str = "over"              # over — поверх оригинала; subs — полосой субтитров
     font_scale: float = 1.0
-    plate_opacity: float = 0.96        # непрозрачность плашки под переводом
+    plate_opacity: float = 1.0         # непрозрачность плашки под переводом (меньше 1 — сквозь неё виден оригинал)
     subs_position: str = "bottom"
     subs_font_size: int = 24
     subs_max_lines: int = 10
@@ -105,6 +105,8 @@ class Settings:
         self.manual_hide_s = int(min(120, max(0, _num(self.manual_hide_s, 0))))
         self.font_scale = float(min(2.5, max(0.5, _num(self.font_scale, 1.0))))
         self.plate_opacity = float(min(1.0, max(0.3, _num(self.plate_opacity, d.plate_opacity))))
+        if abs(self.plate_opacity - 0.96) < 1e-6:  # старое значение по умолчанию: сквозь плашку просвечивал оригинал
+            self.plate_opacity = 1.0
         self.subs_font_size = int(min(60, max(10, _num(self.subs_font_size, d.subs_font_size))))
         self.subs_max_lines = int(min(20, max(1, _num(self.subs_max_lines, d.subs_max_lines))))
         self.monitor = int(max(1, _num(self.monitor, 1)))

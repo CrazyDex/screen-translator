@@ -28,12 +28,28 @@ _OPEN_Q = "\"'“‘«"
 _CLOSE_Q = "\"'”’»"
 _STRAY_Q = re.compile(r"^[\"“”«»]+|[\"“”«»]+$")
 _UNK = re.compile(r"\s*⁇\s*")
+# Модель училась на Википедии и дописывает её пометки: «(англ.)», «(неопр.)», «(рус.)».
+_WIKI_TAG = re.compile(r"\s*\((?:англ|неопр|рус|нем|фр|исп|лат|итал|яп|кит|арн)\.?\)", re.IGNORECASE)
 _ABBREV = re.compile(r"\b(?:Mr|Mrs|Ms|Dr|St|vs|etc|e\.g|i\.e)\.$", re.IGNORECASE)
 
 
+_URL = re.compile(
+    r"(?:https?://|www\.)\S+|\S+@[\w-]+\.\w+|"
+    r"\b[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|ru|io|gov|edu|uk|de|fr|info|app|dev|co|me|tv|gg|us)\b(?:/\S*)?",
+    re.IGNORECASE)
+# «760 km», «5 kg», «12 px» — число с единицей измерения: переводить нечего.
+_NUM_UNIT = re.compile(r"^[\W\d_]*\d[\W\d_]*[A-Za-z]{1,3}\.?$")
+
+
 def worth_translating(text: str) -> bool:
-    """Переводим только текст, где ≥ 2 латинские буквы и латиницы больше, чем кириллицы."""
-    lat = len(LATIN.findall(text))
+    """Переводим только текст, где ≥ 2 латинские буквы и латиницы больше, чем кириллицы.
+    Адреса сайтов и почты, числа с единицами — не переводим (модель только портит их)."""
+    if _NUM_UNIT.match(text.strip()):
+        return False
+    rest = _URL.sub(" ", text)
+    lat = len(LATIN.findall(rest))
+    if rest != text and lat < 6:  # адрес и пара букв рядом: «example.com (англ.)»
+        return False
     return lat >= 2 and lat > len(CYRILLIC.findall(text))
 
 
@@ -104,6 +120,8 @@ def prepare(s: str) -> str:
 
 def restore(src: str, tr: str) -> str:
     tr = _UNK.sub(" ", tr).strip()
+    if "(" not in src:
+        tr = _WIKI_TAG.sub("", tr).strip()
     one_word = len(src.split()) == 1 and src[-1:].isalpha()
     if one_word:
         tr = tr.strip(' ."“”«»\'')

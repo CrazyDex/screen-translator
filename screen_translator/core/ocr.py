@@ -63,17 +63,24 @@ class Ocr:
         """Кадр BGR (как в OpenCV) → строки текста с рамками в координатах кадра."""
         if bgr.size == 0 or min(bgr.shape[:2]) < 8:
             return []
-        r = self.engine(bgr)
+        try:
+            r = self.engine(bgr, return_word_box=True)
+            words = getattr(r, "word_results", None)
+        except TypeError:  # старая RapidOCR без рамок слов
+            r, words = self.engine(bgr), None
         if r.txts is None or r.boxes is None:
             return []
         scores = r.scores if r.scores is not None else [1.0] * len(r.txts)
+        if not words or len(words) != len(r.txts):
+            words = [None] * len(r.txts)
         out = []
-        for t, b, s in zip(r.txts, r.boxes, scores):
+        for t, b, s, wr in zip(r.txts, r.boxes, scores, words):
             if s < min_score or not t.strip():
                 continue
             xs, ys = [p[0] for p in b], [p[1] for p in b]
-            out.append(Line(t.strip(), (float(min(xs)), float(min(ys)), float(max(xs)), float(max(ys))), float(s)))
-        return self._drop_russian(bgr, out)
+            line = Line(t.strip(), (float(min(xs)), float(min(ys)), float(max(xs)), float(max(ys))), float(s))
+            out += split_wide_gaps(line, wr)
+        return self._drop_russian(bgr, drop_cut_lines(out, bgr.shape[0]))
 
     def _drop_russian(self, bgr: np.ndarray, lines: list[Line]) -> list[Line]:
         """Убрать строки, которые на самом деле написаны по-русски (справка, рабочий стол, русские игры)."""
@@ -104,9 +111,67 @@ class Ocr:
         return [ln for i, ln in enumerate(lines) if i not in bad]
 
 
+_WORD = re.compile(r"[^\W\d_]{3,}")
 LATIN2 = re.compile(r"[A-Za-z].*[A-Za-z]")
 NON_ASCII_LETTER = re.compile(r"[^\W\d_A-Za-z]")
 CYR = re.compile(r"[\u0400-\u04FF]")
+
+
+def split_wide_gaps(line: Line, words) -> list[Line]:
+    """OCR склеивает в одну строку пункты меню, стоящие в ряд («Home News Sport Business»),
+    и подпись со значением («Owner      State of Alaska»). Режем строку там, где пробел
+    между словами намного шире обычного: каждый кусок переводится отдельно и на своём месте."""
+    if not words or len(words) < 2:
+        return [line]
+    try:
+        ws = []
+        for w in words:
+            txt, pts = str(w[0]), w[2]
+            wx = [float(p[0]) for p in pts]
+            ws.append((txt, min(wx), max(wx)))
+    except (TypeError, IndexError, ValueError):
+        return [line]
+    if "".join(t for t, _, _ in ws).replace(" ", "") != line.text.replace(" ", ""):
+        return [line]  # рамки слов не совпали с текстом строки — не рискуем
+    # Ширину пробела меряем в средних знаках строки: обычный пробел ≈ 0,5–1 знака,
+    # между пунктами меню и колонками таблицы — 1,5 знака и больше.
+    # В строке пункта меню все слова с заглавной и нет знаков предложения — там режем
+    # по пробелу от 1,4 знака; в обычном тексте — только по очень широкому (колонки таблицы).
+    char_w = (ws[-1][2] - ws[0][1]) / max(1, len(line.text))
+    menu = len(ws) >= 2 and all(t[:1].isupper() or not t[:1].isalpha() for t, _, _ in ws) \
+        and not re.search(r"[.,;:!?()]", line.text)
+    limit = max((1.4 if menu else 2.6) * char_w, 0.3 * line.h)
+    parts, cur = [], [ws[0]]
+    for prev, w in zip(ws, ws[1:]):
+        if w[1] - prev[2] > limit:
+            parts.append(cur)
+            cur = []
+        cur.append(w)
+    parts.append(cur)
+    # Режем, только если в каждом куске есть слово: «Worth ●200» — подпись со значением, их не разделяем.
+    merged = [parts[0]]
+    for p in parts[1:]:
+        if _WORD.search(" ".join(t for t, _, _ in p)) and _WORD.search(" ".join(t for t, _, _ in merged[-1])):
+            merged.append(p)
+        else:
+            merged[-1] = merged[-1] + p
+    parts = merged
+    if len(parts) == 1:
+        return [line]
+    y0, y1 = line.box[1], line.box[3]
+    return [Line(" ".join(t for t, _, _ in p), (max(line.box[0], p[0][1] - 2), y0, min(line.box[2], p[-1][2] + 2), y1),
+                 line.score) for p in parts]
+
+
+def drop_cut_lines(lines: list[Line], frame_h: int) -> list[Line]:
+    """Строка, обрезанная краем кадра (страница прокручена), читается мусором
+    («aets as a simnle»). Убираем строки у верхнего/нижнего края, заметно ниже обычных."""
+    if len(lines) < 3:
+        return lines
+    hs = sorted(ln.h for ln in lines)
+    typical = hs[len(hs) // 2]
+    return [ln for ln in lines
+            if not ((ln.box[1] <= 1 or ln.box[3] >= frame_h - 2) and ln.h < 0.7 * typical)]
 
 
 def suspicious(ln: Line) -> bool:

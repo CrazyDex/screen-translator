@@ -67,7 +67,7 @@ class Overlay(QWidget):
         self.result: Result | None = None
         self.display = "over"
         self.font_scale = 1.0
-        self.plate_opacity = 0.96
+        self.plate_opacity = 1.0
         self.subs_position = "bottom"
         self.subs_font_size = 24
         self.subs_max_lines = 10
@@ -249,16 +249,31 @@ class Overlay(QWidget):
 
     def _paint_over(self, p: QPainter, blocks: list[Block]) -> None:
         bounds = self._bounds()
-        for b in blocks:
-            rect = self.to_local(b.box)
+        rects = [self.to_local(b.box) for b in blocks]
+        sizes = even_sizes([source_px([(ln.text, (ln.box[2] - ln.box[0]) / self._dpr) for ln in b.lines],
+                                      b.line_h / self._dpr) for b in blocks],
+                           [len(b.text) for b in blocks])
+        plans = []
+        for i, (b, rect, px) in enumerate(zip(blocks, rects, sizes)):
             line_h = b.line_h / self._dpr
-            plan = fit_block(b.translation, rect, line_h, self.font_scale, bounds, single=len(b.lines) == 1)
+            plan = fit_block(b.translation, rect, line_h, self.font_scale, bounds,
+                             single=len(b.lines) == 1, px=px, right=right_neighbour(rects, i))
+            if b.centered:
+                plan.align = Qt.AlignHCenter | Qt.AlignTop
+            if not plan.wrap:  # строка выше рамки — раздвигаем плашку, чтобы буквы не вылезали
+                fh = QFontMetricsF(plan.font).height()
+                if fh > plan.rect.height():
+                    plan.rect.adjust(0, -(fh - plan.rect.height()) / 2, 0, (fh - plan.rect.height()) / 2)
+            plans.append((b, plan, line_h))
+        # Сначала все плашки, потом весь текст: иначе плашка соседней надписи срезает буквы.
+        for b, plan, line_h in plans:
             bg = QColor(*b.bg)
             bg.setAlphaF(self.plate_opacity)
             path = QPainterPath()
             pad = max(2.0, line_h * 0.14)  # плашка чуть больше рамки OCR: хвосты букв и сглаживание
             path.addRoundedRect(plan.rect.adjusted(-pad - 1, -pad, pad + 1, pad), 4, 4)
             p.fillPath(path, bg)
+        for b, plan, _ in plans:
             p.setFont(plan.font)
             p.setPen(QPen(QColor(*b.fg)))
             opt = QTextOption()
@@ -321,11 +336,10 @@ class FitPlan:
 
 
 def _widen(r: QRectF, need: float, bounds: QRectF) -> QRectF:
-    """Расширить рамку до ширины need, сохранив центр, и не вылезти за экран."""
+    """Расширить рамку вправо до ширины need (текст остаётся там же, где начинался оригинал)
+    и не вылезти за экран."""
     r = QRectF(r)
     if need > r.width():
-        c = r.center().x()
-        r.setLeft(c - need / 2)
         r.setWidth(need)
         if r.left() < bounds.left():
             r.moveLeft(bounds.left())
@@ -349,33 +363,134 @@ def wrap_lines(text: str, fm: QFontMetricsF, width: float) -> list[str]:
     return out
 
 
-def fit_block(text: str, rect: QRectF, line_h: float, scale: float, bounds: QRectF, single: bool) -> FitPlan:
+def source_px(lines: list[tuple[str, float]], line_h: float) -> float:
+    """Кегль оригинала в пикселях. lines — (текст строки, ширина её рамки).
+    Высота рамки OCR неточна (поля, индексы [4], хвосты букв), поэтому сверяем её с шириной:
+    каким кеглем нашего шрифта английская строка заняла бы ширину рамки. Берём меньшее —
+    так перевод не выходит крупнее оригинала."""
+    by_h = line_h * 0.62
+    f = QFont(FONT_FAMILY)
+    f.setPixelSize(100)
+    fm = QFontMetricsF(f)
+    long_ws, short_ws = [], []
+    for t, w in lines:
+        t = t.strip()
+        w100 = fm.horizontalAdvance(t) if len(t) >= 4 else 0
+        if w100 > 0:
+            (long_ws if len(t) >= 12 else short_ws).append(w / w100 * 100 * 0.97)
+    if long_ws:
+        # Длинная строка: ширина надёжна, а рамка OCR бывает и тесной (python.org), и с полями (Википедия).
+        long_ws.sort()
+        return max(8.0, min(line_h * 0.9, long_ws[len(long_ws) // 2]))
+    if short_ws:
+        short_ws.sort()
+        return max(8.0, min(by_h, short_ws[len(short_ws) // 2]))
+    return max(8.0, by_h)
+
+
+def right_neighbour(rects: list[QRectF], i: int) -> float | None:
+    """Левый край ближайшей надписи справа на той же высоте (или None)."""
+    r = rects[i]
+    best = None
+    for j, o in enumerate(rects):
+        if j == i or o.left() < r.left() + r.width() * 0.5:
+            continue
+        overlap = min(r.bottom(), o.bottom()) - max(r.top(), o.top())
+        if overlap > 0.4 * min(r.height(), o.height()) and (best is None or o.left() < best):
+            best = o.left()
+    return best
+
+
+def even_sizes(sizes: list[float], lengths: list[int] | None = None) -> list[float]:
+    """Подписи одного размера на экране распознаются с разной высотой рамки («Type» выше
+    «Owner» из-за хвоста y). Выравниваем: размер = медиана близких по размеру надписей.
+    У коротких подписей (до 8 знаков) оценка ненадёжна — для них берём размер длинных
+    надписей рядом по величине, если такие есть."""
+    lengths = lengths or [20] * len(sizes)
+    sure = [v for v, n in zip(sizes, lengths) if n >= 12]
+    out = []
+    for v, n in zip(sizes, lengths):
+        near = []
+        if n < 8:
+            near = sorted(x for x in sure if 0.6 * v <= x <= 1.25 * v)
+        if not near:
+            near = sorted(x for x in sizes if 0.85 * v <= x <= 1.18 * v)
+        out.append(near[len(near) // 2] if near else v)
+    return out
+
+
+def fit_block(text: str, rect: QRectF, line_h: float, scale: float, bounds: QRectF, single: bool,
+              px: float | None = None, right: float | None = None) -> FitPlan:
     """Подбирает шрифт и рамку, чтобы русский текст (он длиннее английского на 10–30 %) поместился
-    примерно на месте оригинала: сначала уменьшаем шрифт до 70 %, потом расширяем рамку вправо
-    (для одной строки) и вниз — но не за край экрана."""
-    base = max(9.0, line_h * 0.74 * scale)
+    на месте оригинала: сначала немного уменьшаем шрифт, потом расширяем рамку вправо
+    (для одной строки) или вниз — но не за край экрана. Текст начинается там же, где оригинал."""
+    base = max(9.0, (px if px else line_h * 0.62) * scale)
+    if single:  # одна строка не выше своей рамки, иначе её режет плашка соседней строки
+        base = min(base, max(9.0, rect.height() * 0.8 * scale))
     font = QFont(FONT_FAMILY)
     r = QRectF(rect)
     align = Qt.AlignLeft | Qt.AlignTop
-    for k in (1.0, 0.92, 0.85, 0.78, 0.7):
+    steps = (1.0, 0.92, 0.85) if single else (1.0, 0.92, 0.85, 0.78)
+    room = r.width() * 1.1
+    if single and right is not None:
+        # Справа на той же высоте стоит другая надпись (меню, таблица): занимаем место до неё,
+        # а если не хватает — уменьшаем шрифт сильнее, чтобы не залезть на соседа.
+        room = max(room, right - r.left() - 4)
+        steps = (1.0, 0.92, 0.85, 0.78, 0.7)
+    elif single:
+        # Справа соседей нет, но там может быть картинка: немного места берём, дальше уменьшаем.
+        # Длинной строке (фраза в окне) — только чуть-чуть, иначе она вылезет за край окна.
+        room = r.width() * (1.08 if r.width() >= 250 else 1.3)
+        steps = (1.0, 0.92, 0.85)
+    for k in steps:
         font.setPixelSize(max(9, round(base * k)))
         fm = QFontMetricsF(font)
         if single:
             need = fm.horizontalAdvance(text) + 4
-            if need <= r.width() * 1.08:
-                return FitPlan(_widen(r, need, bounds), QFont(font), Qt.AlignHCenter | Qt.AlignVCenter, wrap=False)
+            if need <= room:
+                return FitPlan(_widen(r, need, bounds), QFont(font), Qt.AlignLeft | Qt.AlignVCenter, wrap=False)
         else:
             lines = wrap_lines(text, fm, r.width())
             if len(lines) * fm.lineSpacing() <= r.height() * 1.05:
                 return FitPlan(r, QFont(font), align)
+    # Не влезло: оставляем последний размер и растягиваем рамку (одну строку — вправо, абзац — вниз).
+    fm = QFontMetricsF(font)
+    if single and right is not None:
+        # Сосед вплотную (меню): ужимаем строку ровно до свободного места, но не мельче 60 %.
+        need = fm.horizontalAdvance(text) + 4
+        k = max(0.6 / steps[-1], min(1.0, room / need))
+        font.setPixelSize(max(9, round(font.pixelSize() * k)))
+        fm = QFontMetricsF(font)
+    if single:
+        need = fm.horizontalAdvance(text) + 4
+        if right is None and r.width() >= 250:
+            # Длинная строка (фраза в окне события): переносим на вторую строку, а не вылезаем
+            # за край окна вправо.
+            r.setWidth(room)
+        elif need <= bounds.width() * 0.6:
+            return FitPlan(_widen(r, need, bounds), QFont(font), Qt.AlignLeft | Qt.AlignVCenter, wrap=False)
+        else:
+            r.setWidth(max(r.width(), min(bounds.width() * 0.4, need)))
+    lines = wrap_lines(text, fm, r.width())
+    r.setHeight(max(r.height(), len(lines) * fm.lineSpacing() + 2))
+    if r.bottom() > bounds.bottom():
+        r.moveBottom(bounds.bottom())
+    if r.right() > bounds.right():
+        r.moveRight(bounds.right())
+    return FitPlan(r, QFont(font), align)
     # Не влезло даже мельче: оставляем 85 % размера и растягиваем рамку.
     font.setPixelSize(max(9, round(base * 0.85)))
     fm = QFontMetricsF(font)
     if single:
         need = fm.horizontalAdvance(text) + 4
-        if need <= bounds.width() * 0.6:
-            return FitPlan(_widen(r, need, bounds), QFont(font), Qt.AlignHCenter | Qt.AlignVCenter, wrap=False)
-        r.setWidth(max(r.width(), min(bounds.width() * 0.4, need)))
+        if right is None and r.width() >= 250:
+            # Длинная строка (фраза в окне события): переносим на вторую строку, а не вылезаем
+            # за край окна вправо.
+            r.setWidth(room)
+        elif need <= bounds.width() * 0.6:
+            return FitPlan(_widen(r, need, bounds), QFont(font), Qt.AlignLeft | Qt.AlignVCenter, wrap=False)
+        else:
+            r.setWidth(max(r.width(), min(bounds.width() * 0.4, need)))
     lines = wrap_lines(text, fm, r.width())
     r.setHeight(max(r.height(), len(lines) * fm.lineSpacing() + 2))
     if r.bottom() > bounds.bottom():
