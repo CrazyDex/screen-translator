@@ -102,7 +102,7 @@ jobs:
           echo "::notice::llama.cpp $TAG ($ASSET)"
           gh release download "$TAG" --repo ggml-org/llama.cpp --pattern "$ASSET" --dir /tmp/llama
           mkdir -p dist/ScreenTranslator/llm
-          unzip -q -o "/tmp/llama/$ASSET" -d /tmp/llama/x
+          python -m zipfile -e "/tmp/llama/$ASSET" /tmp/llama/x
           SRV=$(find /tmp/llama/x -name llama-server.exe | head -1); D=$(dirname "$SRV")
           cp "$D"/llama-server.exe "$D"/*.dll dist/ScreenTranslator/llm/
           cp "$D"/LICENSE* dist/ScreenTranslator/llm/ 2>/dev/null || true
