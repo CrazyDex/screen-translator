@@ -1,0 +1,6 @@
+ctranslate2>=4.5
+sentencepiece
+rapidocr>=3.10
+onnxruntime>=1.20
+pillow
+numpy

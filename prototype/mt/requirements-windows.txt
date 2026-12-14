@@ -1,0 +1,8 @@
+ctranslate2>=4.5
+sentencepiece
+rapidocr>=3.10
+onnxruntime-directml>=1.20
+nvidia-cublas-cu12
+pillow
+numpy
+windows-capture>=2.0
