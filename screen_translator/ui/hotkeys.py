@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 import threading
 from typing import Callable
@@ -65,12 +66,22 @@ def _vk(u: str) -> int | None:
 
 
 HOLD_KEYS = ["", "CapsLock", "`", "Insert", "Pause", "ScrollLock"] + [f"F{i}" for i in range(1, 13)]
+# Лупа: одна клавиша из того же списка или сочетание (как раньше, Ctrl+Alt+L)
+LENS_KEYS = HOLD_KEYS + ["Ctrl+Alt+L"]
+SINGLE = ("hold", "lens")  # привязки, которым можно дать одну клавишу без Ctrl/Alt/Shift
+
+
+def key_title(k: str) -> str:
+    """Как показать клавишу человеку."""
+    return {"": "нет", "`": "Ё (`)", "CapsLock": "Caps Lock", "ScrollLock": "Scroll Lock"}.get(k, k)
 
 
 class HotkeyManager:
     """set({"translate": "Ctrl+Alt+T", ...}) — заменить набор; on_press(имя) — колбэк из потока клавиш.
     Привязка с именем "hold" — одна клавиша без модификаторов: при нажатии приходит "hold",
-    при отпускании "hold_up" (перевод, пока клавиша зажата). Работает только через перехват."""
+    при отпускании "hold_up" (перевод, пока клавиша зажата). Привязке "lens" тоже можно дать одну клавишу:
+    нажатие — "lens". Одиночные клавиши работают только через перехват. on_key(имя) вызывается при каждом
+    срабатывании — для проверки клавиши в настройках."""
 
     def __init__(self, on_press: Callable[[str], None], on_error: Callable[[str], None] | None = None):
         self.on_press = on_press
@@ -130,7 +141,10 @@ class HotkeyManager:
 
         table: dict[tuple[int, int], str] = {}
         down: set[int] = set()
-        hold = {"vk": 0, "down": False}
+        singles: dict[int, str] = {}   # одиночная клавиша → имя привязки ("hold", "lens")
+        sdown: set[int] = set()
+        # Для проверки на живом экране: принимать и нажатия от программ (иначе их не отличить от игры-бота)
+        injected_ok = bool(os.environ.get("ST_ACCEPT_INJECTED"))
 
         def mods_now() -> int:
             m = 0
@@ -149,15 +163,22 @@ class HotkeyManager:
                 if code == 0 and table:
                     kb = ctypes.cast(lparam, ctypes.POINTER(KBD)).contents
                     vk = kb.vkCode
-                    if hold["vk"] and vk == hold["vk"] and not (kb.flags & 0x10):  # 0x10 — нажатие от программы
+                    name = singles.get(vk)
+                    if name and (injected_ok or not (kb.flags & 0x10)) and not mods_now():  # 0x10 — от программы
                         if wparam in (0x100, 0x104):
-                            if not hold["down"]:
-                                hold["down"] = True
-                                self._fire("hold")
+                            if vk not in sdown:          # автоповтор зажатой клавиши не считаем
+                                sdown.add(vk)
+                                self._fire(name)
                         elif wparam in (0x101, 0x105):
-                            hold["down"] = False
-                            self._fire("hold_up")
+                            sdown.discard(vk)
+                            if name == "hold":
+                                self._fire("hold_up")
                         return 1                         # клавишу не пускаем дальше (игра, Caps Lock не включается)
+                    if vk in sdown and wparam in (0x101, 0x105):  # отпустили, когда уже зажали Ctrl/Alt
+                        sdown.discard(vk)
+                        if singles.get(vk) == "hold":
+                            self._fire("hold_up")
+                        return 1
                     if wparam in (0x100, 0x104):        # WM_KEYDOWN, WM_SYSKEYDOWN
                         if vk in down:
                             return 1                     # автоповтор зажатой клавиши — тоже не пускаем в игру
@@ -186,20 +207,23 @@ class HotkeyManager:
                 user32.UnregisterHotKey(None, i)
             ids.clear()
             table.clear()
-            hold["vk"] = 0
+            singles.clear()
+            sdown.clear()
             self.failed = []
             with self._lock:
                 wanted = dict(self._wanted)
             bad = []
             for n, (name, seq) in enumerate(wanted.items(), start=1):
-                if name == "hold":
-                    vk = _vk(seq.strip().upper()) if seq else None
-                    if seq and (vk is None or not hook):
-                        bad.append(f"{seq} (удержание клавиши не работает)")
-                    elif vk:
-                        hold["vk"] = vk
-                    continue
                 p = parse(seq)
+                if name in SINGLE and seq and (name == "hold" or (p and not p[0])):
+                    vk = _vk(seq.strip().upper())
+                    if vk is None or not hook:
+                        bad.append(f"{key_title(seq)} (одна клавиша без Ctrl/Alt здесь не работает)")
+                    elif vk in singles:
+                        bad.append(f"{key_title(seq)} (уже занята)")
+                    else:
+                        singles[vk] = name
+                    continue
                 if not p:
                     if seq:
                         bad.append(f"{seq} (не понял сочетание)")

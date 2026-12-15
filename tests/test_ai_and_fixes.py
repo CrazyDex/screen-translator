@@ -269,9 +269,9 @@ def test_hold_key_setting():
     from screen_translator import config
     from screen_translator.ui.hotkeys import HOLD_KEYS, _vk
     s = config.Settings()
-    assert s.hk_hold == "CapsLock" and _vk("CAPSLOCK") == 0x14
+    assert s.hk_hold == "`" and s.hk_lens == "CapsLock" and _vk("CAPSLOCK") == 0x14 and _vk("`") == 0xC0
     s.hk_hold = "Ctrl+Q"
-    assert s.normalized().hk_hold == "CapsLock"  # только одна клавиша из списка
+    assert s.normalized().hk_hold == "`"  # только одна клавиша из списка
     for k in HOLD_KEYS:
         assert k == "" or _vk(k.upper()) is not None
 
@@ -360,3 +360,22 @@ def test_ai_only_shows_partial_result_when_llm_is_slow():
     finally:
         w.stop()
         w.join(3)
+
+
+def test_keys_migration(tmp_path):
+    """Старые настройки (лупа Ctrl+Alt+L, удержание Caps Lock) переходят на новую раскладку,
+    а свои сочетания пользователя остаются."""
+    import json
+    from screen_translator import config
+    p = tmp_path / "settings.json"
+    p.write_text(json.dumps({"hk_lens": "Ctrl+Alt+L", "hk_hold": "CapsLock"}), "utf-8")
+    s = config.load(p)
+    assert (s.hk_lens, s.hk_hold) == ("CapsLock", "`")
+    p.write_text(json.dumps({"hk_lens": "Ctrl+Shift+Z", "hk_hold": "F8"}), "utf-8")
+    s = config.load(p)
+    assert (s.hk_lens, s.hk_hold) == ("Ctrl+Shift+Z", "F8")
+    config.save(s, p)
+    p2 = json.loads(p.read_text("utf-8"))
+    assert p2["keys_v"] == 2
+    s = config.Settings(hk_lens="F8", hk_hold="F8").normalized()
+    assert s.hk_hold != s.hk_lens

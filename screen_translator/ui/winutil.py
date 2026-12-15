@@ -36,6 +36,9 @@ if IS_WIN:
     user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
     user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                                     ctypes.c_int, wintypes.UINT]
+    user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+    user32.FindWindowExW.restype = wintypes.HWND
+    user32.GetForegroundWindow.restype = wintypes.HWND
 
 
 def make_click_through(hwnd: int) -> None:
@@ -138,6 +141,9 @@ def _other_window_box(hwnd, me: int, dwm) -> tuple[int, int, int, int] | None:
             ok = False
         if not ok and not user32.GetWindowRect(hwnd, ctypes.byref(r)):
             return None
+        if ex & WS_EX_TOOLWINDOW and r.right - r.left >= user32.GetSystemMetrics(0) \
+                and r.bottom - r.top >= user32.GetSystemMetrics(1):
+            return None  # прозрачный оверлей во весь экран (NVIDIA, Discord): он ничего не закрывает
         if r.right - r.left >= 40 and r.bottom - r.top >= 30:
             return r.left, r.top, r.right, r.bottom
     except Exception:
@@ -185,6 +191,32 @@ def uncovered_parts(hwnd: int, rect) -> list[tuple[int, int, int, int]]:
         h = user32.GetWindow(h, 3)
         n += 1
     return subtract_rects(rect, covers)
+
+
+def taskbar_parts() -> list[tuple[int, int, int, int]]:
+    """Где панель задач Windows. Её не переводим: часы и мигающие значки иначе заставляли распознавать
+    низ экрана снова и снова. Если впереди игра или видео во весь экран (панель закрыта) — ничего не вырезаем.
+    Только простые вызовы: без обхода чужих окон и DWM (это делается по таймеру в главном потоке)."""
+    if not IS_WIN:
+        return []
+    fg = user32.GetForegroundWindow()
+    fr = window_rect(fg) if fg else None
+    out = []
+    for cls in ("Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+        h = None
+        for _ in range(8):
+            h = user32.FindWindowExW(None, h, cls, None)
+            if not h:
+                break
+            if not user32.IsWindowVisible(h):
+                continue
+            r = window_rect(h)
+            if not r or r[2] <= r[0] or r[3] <= r[1]:
+                continue
+            if fr and fr[0] <= r[0] and fr[1] <= r[1] and fr[2] >= r[2] and fr[3] >= r[3] and h != fg:
+                continue  # панель закрыта окном во весь экран
+            out.append(r)
+    return out
 
 
 def foreground_info(overlay_hwnd: int = 0) -> dict | None:

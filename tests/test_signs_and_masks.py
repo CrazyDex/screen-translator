@@ -76,3 +76,42 @@ def test_stat_list_not_glued():
     texts = ["Melee Skill 55", "Ranged Skill 40", "Melee Defense 10"]
     lines = [Line(t, (100, 100 + i * 24, 260, 118 + i * 24)) for i, t in enumerate(texts)]
     assert len(group_lines(lines)) == 3
+
+
+def test_plan_crop_popup_only():
+    import numpy as np
+    from screen_translator.core.capture import thumbnail
+    from screen_translator.core.engine import plan_crop
+    from screen_translator.core.layout import Block, Line
+    img = np.full((1000, 1600, 3), 255, np.uint8)
+    old = thumbnail(img)
+    pop = img.copy()
+    pop[300:500, 600:900] = 40  # всплыла подсказка
+    new = thumbnail(pop)
+    hit = Block([Line("under the popup", (550, 280, 1000, 300))])
+    far = Block([Line("far away text", (100, 800, 400, 820))])
+    pop[990:1000, 0:300] = 0  # строка адреса ссылки внизу — отдельный кусок
+    new = thumbnail(pop)
+    crops, keep, holes = plan_crop([hit, far], (0, 0, 1600, 1000), old, new)
+    assert holes == [hit.box]
+    assert keep == [far]
+    assert len(crops) == 2
+    x0, y0, x1, y1 = max(crops, key=lambda r: (r[2] - r[0]) * (r[3] - r[1]))
+    assert x0 <= 600 and x1 >= 900 and y0 <= 300 and y1 >= 500 and x1 - x0 < 360
+    scrolled = np.roll(img, 0, axis=0); scrolled[:, :] = 0
+    assert plan_crop([hit, far], (0, 0, 1600, 1000), old, thumbnail(scrolled)) is None
+
+
+def test_plan_crop_restores_hidden_paragraph():
+    """Окно закрылось: абзац, который оно закрывало, распознаётся целиком, а не кусочком."""
+    import numpy as np
+    from screen_translator.core.capture import thumbnail
+    from screen_translator.core.engine import plan_crop
+    img = np.full((1000, 1600, 3), 255, np.uint8)
+    pop = img.copy()
+    pop[300:500, 600:900] = 40
+    hole = (100, 280, 1000, 600)  # абзац, убранный, пока было открыто окно
+    crops, keep, holes = plan_crop([], (0, 0, 1600, 1000), thumbnail(pop), thumbnail(img), holes=[hole])
+    assert holes == []
+    x0, y0, x1, y1 = crops[0]
+    assert x0 <= 100 and y0 <= 280 and x1 >= 1000 and y1 >= 600

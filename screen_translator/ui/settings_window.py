@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComb
 
 from screen_translator import APP_NAME, __version__, paths
 from screen_translator.ui import theme as themes
+from screen_translator.ui.hotkeys import key_title
 
 HOTKEYS = [
     ("hk_translate", "Перевести сейчас",
@@ -23,8 +24,6 @@ HOTKEYS = [
     ("hk_region", "Выбрать область", "Выделить мышью часть экрана, которую нужно переводить (например, окно диалога)."),
     ("hk_hide", "Спрятать / показать перевод", "Временно убрать перевод с экрана, не выключая программу."),
     ("hk_display", "Сменить вид показа", "Переключить вид перевода по кругу: поверх оригинала → субтитры → только в лупе."),
-    ("hk_lens", "Лупа", "Показать или убрать лупу у курсора мыши: внутри неё виден перевод, снаружи — оригинал.\n"
-                        "Водите мышью, чтобы перевести нужное место."),
 ]
 
 
@@ -393,7 +392,7 @@ class SettingsWindow(QWidget):
                              "Удобно для диалогов и событий.")
         self.disp_lens = tip(QRadioButton("Только в лупе — перевод виден там, куда наведёте лупу"),
                              "Перевод готовится в фоне и не мешает читать оригинал.\n"
-                             f"Лупа появляется у курсора по клавише {self.s.hk_lens} (или пока зажата клавиша удержания);\n"
+                             f"Лупа появляется у курсора по клавише {key_title(self.s.hk_lens)} (или пока зажата клавиша удержания);\n"
                              "внутри неё — русский текст на месте английского.")
         bg = QButtonGroup(w)
         for b, d in ((self.disp_over, "over"), (self.disp_subs, "subs"), (self.disp_lens, "lens")):
@@ -501,27 +500,82 @@ class SettingsWindow(QWidget):
             clr.clicked.connect(lambda _=False, k=key, e=ed: (e.clear(), self._on_hotkey(k, e)))
             f.addRow(label + ":", self._pair(ed, clr))
             self.hk_edits[key] = ed
-        from screen_translator.ui.hotkeys import HOLD_KEYS
-        self.hold_combo = QComboBox()
-        for k in HOLD_KEYS:
-            self.hold_combo.addItem({"": "нет", "`": "` (Ё)"}.get(k, k), k)
-        self.hold_combo.setCurrentIndex(max(0, self.hold_combo.findData(self.s.hk_hold)))
-        tip(self.hold_combo, "Зажмите клавишу — экран переведётся, и перевод виден, пока клавиша зажата.\n"
-                             "Отпустили — перевод исчез. Удобно в играх: глянуть перевод и вернуться к игре.\n"
-                             "Клавиша не доходит до игры (Caps Lock при этом не включается).")
-        self.hold_combo.currentIndexChanged.connect(lambda _i: self._set("hk_hold", self.hold_combo.currentData()))
-        f.addRow("Перевод, пока клавиша зажата:", self.hold_combo)
+        from screen_translator.ui.hotkeys import HOLD_KEYS, LENS_KEYS, key_title
+        self.key_checks = {}
+
+        def key_row(attr, keys, label, help_text):
+            combo = QComboBox()
+            items = list(keys)
+            if getattr(self.s, attr) not in items:  # своё сочетание из старых настроек
+                items.append(getattr(self.s, attr))
+            for k in items:
+                combo.addItem(key_title(k), k)
+            combo.setCurrentIndex(max(0, combo.findData(getattr(self.s, attr))))
+            tip(combo, help_text)
+            combo.currentIndexChanged.connect(lambda _i, a=attr, c=combo: self._on_single_key(a, c))
+            check = tip(muted("нажмите для проверки"), "Нажмите выбранную клавишу: если она работает, здесь появится "
+                                                       "«✓ работает». Если ничего не меняется — клавишу заняла другая "
+                                                       "программа, выберите другую.")
+            check.setMinimumWidth(170)
+            row = QWidget()
+            h = QHBoxLayout(row)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.addWidget(combo, 1)
+            h.addWidget(check)
+            f.addRow(label, row)
+            self.key_checks[attr] = check
+            return combo
+
+        self.lens_combo = key_row("hk_lens", LENS_KEYS, "Лупа (нажать — показать, ещё раз — убрать):",
+                                  "Лупа у курсора мыши: внутри неё виден перевод, снаружи — оригинал.\n"
+                                  "Водите мышью, чтобы перевести нужное место. Клавиша не доходит до игры\n"
+                                  "(Caps Lock при этом не включается).")
+        self.hold_combo = key_row("hk_hold", HOLD_KEYS, "Перевод, пока клавиша зажата:",
+                                  "Зажмите клавишу — экран переведётся, и перевод виден, пока клавиша зажата.\n"
+                                  "Отпустили — перевод исчез. Удобно в играх: глянуть перевод и вернуться к игре.\n"
+                                  "Клавиша не доходит до игры.")
         v.addWidget(g)
         self.hk_note = muted("")
         v.addWidget(self.hk_note)
         if sys.platform != "win32":
             self.hk_note.setText("Глобальные горячие клавиши работают только в Windows. Здесь используйте меню в трее.")
-        reset = tip(QPushButton("Вернуть стандартные"), "Ctrl+Alt+T, Ctrl+Alt+A, Ctrl+Alt+R, Ctrl+Alt+H, Ctrl+Alt+M, удержание — CapsLock")
+        reset = tip(QPushButton("Вернуть стандартные"), "Ctrl+Alt+T, Ctrl+Alt+A, Ctrl+Alt+R, Ctrl+Alt+H, Ctrl+Alt+M, "
+                                                        "лупа — Caps Lock, удержание — Ё")
         reset.clicked.connect(self._reset_hotkeys)
         v.addWidget(reset, 0, Qt.AlignLeft)
         v.addWidget(muted("Совет: выбирайте сочетания с Ctrl+Alt или Ctrl+Shift — их почти не используют игры."))
         v.addStretch(1)
         return w
+
+    def _on_single_key(self, attr: str, combo: QComboBox) -> None:
+        val = combo.currentData()
+        other = "hk_hold" if attr == "hk_lens" else "hk_lens"
+        if val and val == getattr(self.s, other):
+            from screen_translator.ui.hotkeys import key_title
+            self.hk_note.setText(f"«{key_title(val)}» уже занята: на одной клавише не могут быть и лупа, и удержание.")
+            combo.blockSignals(True)
+            combo.setCurrentIndex(max(0, combo.findData(getattr(self.s, attr))))
+            combo.blockSignals(False)
+            return
+        self.hk_note.setText("")
+        self.key_checks[attr].setText("нажмите для проверки")
+        self._set(attr, val)
+
+    def on_key_fired(self, name: str) -> None:
+        """Сработала горячая клавиша — показать «работает» рядом с ней (проверка в настройках)."""
+        attr = {"lens": "hk_lens", "hold": "hk_hold"}.get(name)
+        lb = getattr(self, "key_checks", {}).get(attr)
+        if lb is None:
+            return
+        lb.setText("✓ работает")
+        from PySide6.QtCore import QTimer
+        t = getattr(self, "_check_timers", {}).get(attr)
+        if t is None:
+            self._check_timers = getattr(self, "_check_timers", {})
+            t = self._check_timers[attr] = QTimer(self)
+            t.setSingleShot(True)
+            t.timeout.connect(lambda l=lb: l.setText("нажмите для проверки"))
+        t.start(2500)
 
     def _on_hotkey(self, key: str, ed: QKeySequenceEdit) -> None:
         seq = ed.keySequence().toString(QKeySequence.PortableText).split(",")[0].strip()
@@ -546,9 +600,12 @@ class SettingsWindow(QWidget):
         for key, ed in self.hk_edits.items():
             setattr(self.s, key, getattr(d, key))
             ed.setKeySequence(QKeySequence(getattr(d, key)))
-        self.s.hk_hold = d.hk_hold
-        self.hold_combo.setCurrentIndex(max(0, self.hold_combo.findData(d.hk_hold)))
-        self.changed(*self.hk_edits.keys(), "hk_hold")
+        for attr, combo in (("hk_lens", self.lens_combo), ("hk_hold", self.hold_combo)):
+            setattr(self.s, attr, getattr(d, attr))
+            combo.blockSignals(True)
+            combo.setCurrentIndex(max(0, combo.findData(getattr(d, attr))))
+            combo.blockSignals(False)
+        self.changed(*self.hk_edits.keys(), "hk_hold", "hk_lens")
 
     def on_hotkey_error(self, text: str) -> None:
         self.hk_note.setText(text)

@@ -60,8 +60,9 @@ class Settings:
     hk_region: str = "Ctrl+Alt+R"
     hk_hide: str = "Ctrl+Alt+H"
     hk_display: str = "Ctrl+Alt+M"
-    hk_lens: str = "Ctrl+Alt+L"        # показать / убрать лупу с переводом у курсора
-    hk_hold: str = "CapsLock"          # перевод, пока клавиша зажата (одна клавиша; "" — выключено)
+    hk_lens: str = "CapsLock"          # показать / убрать лупу у курсора: одна клавиша или сочетание
+    hk_hold: str = "`"                 # перевод, пока клавиша зажата (одна клавиша, ` — это Ё; "" — выключено)
+    keys_v: int = 2                    # версия раскладки клавиш (2 — лупа на Caps Lock, удержание на Ё)
 
     # Перевод и словари
     glossaries: dict[str, bool] = field(default_factory=lambda: {"general": True, "games": True})
@@ -129,7 +130,11 @@ class Settings:
         from screen_translator.ui.hotkeys import HOLD_KEYS
         if self.hk_hold not in HOLD_KEYS:
             self.hk_hold = d.hk_hold
-        for k in ("hk_translate", "hk_toggle_auto", "hk_region", "hk_hide", "hk_display", "hk_lens"):
+        if not isinstance(self.hk_lens, str):
+            self.hk_lens = d.hk_lens
+        if self.hk_lens and self.hk_lens == self.hk_hold:  # одна клавиша на два дела не работает
+            self.hk_hold = "" if self.hk_lens == "`" else "`"
+        for k in ("hk_translate", "hk_toggle_auto", "hk_region", "hk_hide", "hk_display"):
             if not isinstance(getattr(self, k), str):
                 setattr(self, k, getattr(d, k))
         return self
@@ -172,6 +177,14 @@ def load(path: Path | None = None) -> Settings:
         return Settings()
     known = {f.name for f in fields(Settings)}
     s = Settings(**{k: v for k, v in raw.items() if k in known})
+    if raw.get("keys_v", 1) < 2:
+        # До 1.4.2 лупа была на Ctrl+Alt+L, а удержание — на Caps Lock. Теперь лупа включается одной
+        # клавишей Caps Lock, а удержание — на Ё. Свои сочетания пользователя не трогаем.
+        if s.hk_lens == "Ctrl+Alt+L":
+            s.hk_lens = "CapsLock"
+        if s.hk_hold == "CapsLock" and s.hk_lens == "CapsLock":
+            s.hk_hold = "`"
+        s.keys_v = 2
     if isinstance(s.glossaries, dict):  # новые встроенные словари включены по умолчанию
         s.glossaries = {**Settings().glossaries, **s.glossaries}
     return s.normalized()

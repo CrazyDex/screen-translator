@@ -28,10 +28,14 @@ class FakeEngine:
 
     def __init__(self):
         self.calls = 0
+        self.crops = []
+        self.delay = 0.0
         self.translator = type("T", (), {"save_cache": lambda self: None})()
 
-    def process(self, frame, min_score=0.6):
+    def process(self, frame, min_score=0.6, crops=None, keep=()):
         self.calls += 1
+        self.crops.append(crops)
+        time.sleep(self.delay)
         b = Block([Line("Hello world", (10, 10, 120, 30))], "Привет, мир")
         return Result([b], frame.monitor, (0, 0, 300, 200), 1, 1)
 
@@ -108,3 +112,25 @@ def test_black_screen_warning():
         w.stop()
         w.join(3)
 
+
+
+def test_watcher_drops_stale_plates_while_recognizing():
+    """Пока идёт долгое распознавание, всплывшая поверх текста подсказка сразу убирает старую плашку."""
+    g, e, res, st = FakeGrabber(), FakeEngine(), [], []
+    w = make(g, e, res, st)
+    w.can_watch = lambda: True
+    w.watch_s = 0.05
+    try:
+        w.set_auto(True)
+        assert wait(lambda: e.calls == 1)
+        time.sleep(0.5)
+        e.delay = 2.0
+        g.img[150:190, 200:290] = 10  # что-то сменилось в стороне: начнётся долгое распознавание
+        assert wait(lambda: e.calls == 2)
+        n = len(res)
+        g.img[10:30, 10:120] = 230   # а теперь — прямо под плашкой
+        assert wait(lambda: "partial" in res[n:], timeout=1.5), "сторож должен убрать плашку, не дожидаясь распознавания"
+        assert e.crops[-1] is not None, "сменился один угол — распознаётся только он"
+    finally:
+        w.stop()
+        w.join(3)

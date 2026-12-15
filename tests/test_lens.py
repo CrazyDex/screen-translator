@@ -61,4 +61,4 @@ def test_lens_size_and_display_settings():
     from screen_translator.config import Settings
     s = Settings(display="lens", lens_cm=100).normalized()
     assert s.display == "lens" and s.lens_cm == 30
-    assert Settings(hk_lens=5).normalized().hk_lens == "Ctrl+Alt+L"
+    assert Settings(hk_lens=5).normalized().hk_lens == "CapsLock"

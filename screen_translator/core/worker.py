@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from screen_translator.core.capture import changed, looks_black, thumbnail
-from screen_translator.core.engine import Engine, Result, shift_blocks, small_gray, stale_blocks
+from screen_translator.core.engine import Engine, Result, plan_crop, shift_blocks, small_gray, stale_blocks
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +64,20 @@ class Worker(threading.Thread):
         self.ai_wait_s = 4.0          # …но не дольше: потом показываем, что есть, и уточняем дальше на глазах
         self._llm_errors = 0          # ошибок ИИ подряд
         self._llm_restarts = 0        # перезапусков ИИ за сеанс
+        # Сторож экрана (см. _watch_loop): можно ли снимать экран из второго потока (окно перевода
+        # исключено из снимков, не игра) и как часто.
+        self.can_watch: Callable[[], bool] | None = None
+        self.watch_s = 0.3
+        self._shown_lock = threading.RLock()  # _last_* меняют основной поток и сторож
+        self._screen_changed = False  # сторож увидел новую картинку, пока шло распознавание или ИИ
+        self._retranslate = False     # перевести экран заново, даже если миниатюра не менялась
+        self._base_thumb = None       # миниатюра кадра, распознанного последним (для частичного распознавания)
+        self._base_area = None
+        self._refine_frame = None     # (миниатюра, серый кадр, область) кадра, который уточняет ИИ
+        self._watch_seen = None       # (миниатюра, серый кадр, область) — что видел сторож последним
+        # Переводы нескольких последних экранов: подсказка закрылась, меню свернулось — экран стал как был,
+        # и его перевод показывается сразу, без нового распознавания.
+        self._memory: list[tuple] = []
 
     # --- команды из интерфейса ---
     def translate_now(self) -> None:
@@ -107,6 +121,7 @@ class Worker(threading.Thread):
             log.error("Захват экрана не запустился:\n%s", traceback.format_exc())
             self.on_status("error", f"Не получается снимать экран: {e}")
             return
+        threading.Thread(target=self._watch_loop, name="screen-watch", daemon=True).start()
         try:
             self._loop(grabber)
         finally:
@@ -163,9 +178,12 @@ class Worker(threading.Thread):
         for i in res.pending:
             if not self._running or not self._q.empty() or self.engine.llm is not llm:
                 return None
+            if self._screen_changed:
+                return None  # сторож увидел новую картинку — сначала переведём её
             if self.auto and time.monotonic() - checked > self.spec.interval_ms / 1000:
                 checked = time.monotonic()
-                if changed(self._last_thumb, thumbnail(self._grab(grabber).bgr)):
+                ref = self._refine_frame[0] if self._refine_frame else self._last_thumb
+                if changed(ref, thumbnail(self._grab(grabber).bgr)):
                     return None  # экран сменился — сначала новый кадр
             b = blocks[i]
             try:
@@ -176,24 +194,34 @@ class Worker(threading.Thread):
                 self._llm_errors += 1
                 if not llm.server.alive() or self._llm_errors >= 2:
                     self._restart_llm(llm, e)
-                return Result(list(blocks), res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [])
+                return Result(list(blocks), res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [], holes=list(res.holes))
             if t and t != b.translation:
                 nb = copy.copy(b)
                 nb.translation = t
                 blocks[i] = nb
                 if not quiet:
-                    res = Result(list(blocks), res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [])
-                    self._last_result = res
-                    self.on_result(res, "refine")
+                    with self._shown_lock:
+                        if self._screen_changed:
+                            return None  # картинка сменилась, пока ИИ думал: этот перевод уже не к месту
+                        res = Result(list(blocks), res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [], holes=list(res.holes))
+                        self._last_result = res
+                        if self._refine_frame:
+                            self._remember(*self._refine_frame, res)
+                        self.on_result(res, "refine")
             if quiet and time.monotonic() - started > self.ai_wait_s:
                 # ИИ медленный (процессор, длинный текст): не держим экран пустым — показываем то,
                 # что есть, а остальные абзацы уточняем на глазах.
+                if self._screen_changed:
+                    return None
                 quiet = False
-                part = Result(list(blocks), res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [])
-                self._last_result = part
+                part = Result(list(blocks), res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [], holes=list(res.holes))
+                if self._refine_frame:
+                    part = self._settle(part, *self._refine_frame)
+                else:
+                    self._last_result = part
                 self.on_result(part, "full")
                 shown_early = True
-        final = Result(list(blocks), res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [])
+        final = Result(list(blocks), res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [], holes=list(res.holes))
         if shown_early:
             final.shown = True  # уже показан по частям — второй раз целиком не нужен
         return final
@@ -229,22 +257,26 @@ class Worker(threading.Thread):
                 return
             if cmd == "auto":
                 self.auto = arg
-                self._last_thumb = None
+                self._last_thumb = self._base_thumb = None
+                self._memory.clear()
                 next_tick = time.monotonic()
                 continue
             if cmd == "spec":
                 self.spec = arg
-                self._last_thumb = None
+                self._last_thumb = self._base_thumb = None
+                self._memory.clear()
                 continue
             if cmd == "reset":
-                self._last_thumb = None
+                self._last_thumb = self._base_thumb = None
+                self._memory.clear()
                 continue
             if cmd == "call":
                 try:
                     arg(self.engine)
                 except Exception:
                     log.error("Ошибка команды:\n%s", traceback.format_exc())
-                self._last_thumb = None
+                self._last_thumb = self._base_thumb = None
+                self._memory.clear()
                 if self.auto:
                     next_tick = time.monotonic()
                 continue
@@ -260,13 +292,89 @@ class Worker(threading.Thread):
                 self.on_status("error", f"Ошибка при переводе: {e}")
                 time.sleep(1.0)
 
-    def _grab(self, grabber):
-        if self.before_capture:
+    # --- сторож: пока идёт долгое распознавание или ИИ, следит, не сменилась ли картинка ---
+    def _watch_loop(self) -> None:
+        """Распознавание целого экрана занимает секунды, ИИ — ещё дольше. Всё это время основной поток
+        не смотрит на экран, и плашки старого перевода висели бы поверх всплывающей подсказки, меню
+        или прокрученной страницы (в лупе — тоже). Сторож снимает экран и сразу двигает или убирает
+        устаревшие плашки, а долгий ИИ прерывает, чтобы новый кадр перевёлся без ожидания."""
+        grabber = None
+        try:
+            while self._running:
+                time.sleep(self.watch_s)
+                if not (self.busy and self.auto and self.can_watch and self.can_watch()):
+                    continue
+                if grabber is None:
+                    grabber = self._make_grabber() if self._make_grabber else _default_grabber()
+                try:
+                    frame = self._grab(grabber, hooks=False)
+                    self._watch_once(frame)
+                except Exception as e:  # сторож — только ускорение, перевод идёт и без него
+                    log.debug("сторож экрана: %s", e)
+        finally:
+            if grabber is not None:
+                try:
+                    grabber.close()
+                except Exception:
+                    pass
+
+    def _watch_once(self, frame) -> None:
+        thumb = thumbnail(frame.bgr)
+        area = (frame.left, frame.top, frame.bgr.shape[1], frame.bgr.shape[0])
+        with self._shown_lock:
+            res, last_thumb, last_gray = self._last_result, self._last_thumb, self._last_gray
+            if area != self._last_area or last_thumb is None:
+                return
+            if not changed(last_thumb, thumb):
+                return
+            self._watch_seen = (thumb, small_gray(frame.bgr), area)
+            self._screen_changed = True
+            self._retranslate = True
+            mem = self._recall(thumb, area)
+            if mem is not None:  # экран стал как был (подсказка закрылась) — сразу его перевод
+                log.debug("сторож: экран как раньше, перевод из памяти (%d абзацев)", len(mem[3].blocks))
+                self._last_thumb, self._last_gray, self._last_result = mem[0], mem[1], mem[3]
+                self.on_result(mem[3], "full")
+                return
+            if not res or not res.blocks:
+                self._last_thumb = thumb
+                return
+            gray = self._watch_seen[1]
+            new = self._follow(res, area, last_thumb, thumb, last_gray, gray)
+            self._last_thumb, self._last_gray = thumb, gray
+            if new is not None:
+                log.debug("сторож: экран сменился, осталось абзацев %d из %d", len(new.blocks), len(res.blocks))
+                self._last_result = new
+                self.on_result(new, "partial")
+
+    @staticmethod
+    def _follow(res: Result, area, old_thumb, thumb, old_gray, gray) -> Result | None:
+        """Подогнать готовый перевод к новой картинке: сдвинуть при прокрутке, иначе убрать плашки,
+        под которыми текст сменился. None — менять нечего."""
+        sh = None
+        if old_gray is not None:
+            try:
+                sh = shift_blocks(res.blocks, area, old_gray, gray)
+            except Exception as e:  # noqa: BLE001
+                log.debug("поиск сдвига: %s", e)
+        if sh is not None:
+            return Result(sh[0], res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, list(res.pending))
+        gone = set(stale_blocks(res.blocks, area, old_thumb, thumb))
+        if not gone:
+            return None
+        keep = [b for i, b in enumerate(res.blocks) if i not in gone]
+        hidden = list(res.hidden) + [tuple(b.box) for i, b in enumerate(res.blocks) if i in gone]
+        # pending — номера абзацев для ИИ; после удаления они бы съехали, ИИ уточнит их на новом кадре
+        return Result(keep, res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [], holes=list(res.holes),
+                      hidden=hidden)
+
+    def _grab(self, grabber, hooks: bool = True):
+        if hooks and self.before_capture:
             self.before_capture()
         try:
             frame = grabber.grab(self.spec.monitor, self.spec.region)
         finally:
-            if self.after_capture:
+            if hooks and self.after_capture:
                 self.after_capture()
         if self.own_windows and frame.source == "screen":
             try:
@@ -289,34 +397,22 @@ class Worker(threading.Thread):
         thumb = thumbnail(frame.bgr)
         area = (frame.left, frame.top, frame.bgr.shape[1], frame.bgr.shape[0])
         if not force:
-            if area == self._last_area and not changed(self._last_thumb, thumb):
+            if area == self._last_area and not changed(self._last_thumb, thumb) and not self._retranslate:
                 return 0
             # Прокрутка страницы или сдвиг камеры: сразу двигаем готовый перевод вместе с текстом.
-            moved = False
-            if self._last_result and self._last_result.blocks and area == self._last_area \
-                    and self._last_gray is not None:
-                gray = small_gray(frame.bgr)
-                try:
-                    sh = shift_blocks(self._last_result.blocks, area, self._last_gray, gray)
-                except Exception as e:  # сдвиг — только ускорение, ошибка не мешает переводу
-                    log.debug("поиск сдвига: %s", e)
-                    sh = None
-                if sh is not None:
-                    blocks, (dx, dy) = sh
-                    log.debug("сдвиг картинки %.0f, %.0f: передвинуто %d из %d", dx, dy, len(blocks),
-                              len(self._last_result.blocks))
-                    self._last_result = Result(blocks, self._last_result.monitor, self._last_result.area)
-                    self._last_gray = gray
-                    self.on_result(self._last_result, "partial")
-                    moved = True
             # Экран меняется: сразу убираем плашки, под которыми текст исчез или сменился.
-            if not moved and self._last_result and self._last_result.blocks and area == self._last_area \
-                    and self._last_thumb is not None:
-                gone = set(stale_blocks(self._last_result.blocks, area, self._last_thumb, thumb))
-                if gone:
-                    keep = [b for i, b in enumerate(self._last_result.blocks) if i not in gone]
-                    self._last_result = Result(keep, self._last_result.monitor, self._last_result.area)
-                    self.on_result(self._last_result, "partial")
+            with self._shown_lock:
+                res0 = self._last_result
+                if res0 and res0.blocks and area == self._last_area and self._last_thumb is not None \
+                        and changed(self._last_thumb, thumb):
+                    gray = small_gray(frame.bgr)
+                    new = self._follow(res0, area, self._last_thumb, thumb, self._last_gray, gray)
+                    self._last_thumb, self._last_gray = thumb, gray
+                    self._retranslate = True  # миниатюра уже новая, но сам кадр ещё не переведён
+                    if new is not None:
+                        log.debug("экран сменился, осталось абзацев %d из %d", len(new.blocks), len(res0.blocks))
+                        self._last_result = new
+                        self.on_result(new, "partial")
             # Ждём, пока картинка устоится (анимация, прокрутка): переснимаем через 150 мс.
             if unstable < 3:
                 time.sleep(0.15)
@@ -325,7 +421,56 @@ class Worker(threading.Thread):
                 if changed(thumb, thumb2):
                     return unstable + 1
                 frame, thumb = frame2, thumb2
+        if not force:
+            mem = self._recall(thumb, area)
+            if mem is not None:  # этот экран переводили только что — показываем готовое
+                log.debug("экран как раньше, перевод из памяти (%d абзацев)", len(mem[3].blocks))
+                with self._shown_lock:
+                    self._last_thumb, self._last_gray, self._last_area, self._last_result = mem[0], mem[1], area, mem[3]
+                    self._base_thumb, self._base_area = mem[0], area
+                    self._retranslate = False
+                self.on_result(mem[3], "full")
+                return 0
+        with self._shown_lock:
+            self._screen_changed = False
+            self._retranslate = False
+            self._watch_seen = None
         self.busy = True
+        try:
+            return self._process(frame, thumb, area, grabber)
+        finally:
+            self.busy = False
+
+    def _remember(self, thumb, gray, area, res: Result) -> None:
+        with self._shown_lock:
+            self._memory = [m for m in self._memory if m[2] != area or changed(m[0], thumb)][-5:]
+            self._memory.append((thumb, gray, area, res))
+
+    def _recall(self, thumb, area):
+        with self._shown_lock:
+            for m in reversed(self._memory):
+                if m[2] == area and not changed(m[0], thumb):
+                    return m
+        return None
+
+    def _settle(self, res: Result, thumb, gray, area) -> Result:
+        """Готовый перевод кадра стал виден на экране: запомнить его. Если, пока шло распознавание,
+        сторож увидел новую картинку, сразу подогнать перевод к ней (и перевести её следующим шагом)."""
+        with self._shown_lock:
+            self._base_thumb, self._base_area = thumb, area
+            seen = self._watch_seen if self._screen_changed else None
+            if seen is not None and seen[2] == area:
+                new = self._follow(res, area, thumb, seen[0], gray, seen[1])
+                if new is not None:
+                    res = new
+                thumb, gray = seen[0], seen[1]
+                self._retranslate = True
+            else:
+                self._remember(thumb, gray, area, res)
+            self._last_thumb, self._last_area, self._last_result, self._last_gray = thumb, area, res, gray
+            return res
+
+    def _process(self, frame, thumb, area, grabber) -> int:
         dump = os.environ.get("ST_FRAME_DUMP")
         if dump:  # для разбора на живом экране: какой кадр ушёл в распознавание
             try:
@@ -333,28 +478,46 @@ class Worker(threading.Thread):
                 Image.fromarray(frame.bgr[:, :, ::-1]).save(dump)
             except Exception as e:  # noqa: BLE001
                 log.debug("кадр не сохранился: %s", e)
-        try:
+        # Сменилось одно место (подсказка, меню, всплывающее окно) — распознаём только его, остальной
+        # перевод оставляем: целый экран распознаётся секунды, а кусок — доли секунды.
+        plan = None
+        with self._shown_lock:
+            shown = self._last_result
+            if self._base_thumb is not None and self._base_area == area and shown is not None:
+                try:
+                    plan = plan_crop(shown.blocks, area, self._base_thumb, thumb, holes=shown.holes,
+                                     hidden=shown.hidden)
+                except Exception as e:  # noqa: BLE001
+                    log.debug("частичное распознавание: %s", e)
+        if plan is not None:
+            crops, keep, holes = plan
+            res = self.engine.process(frame, self.spec.min_score, crops=crops, keep=keep)
+            res.holes = holes
+            log.debug("распознаны куски %s, оставлено абзацев %d", crops, len(keep))
+        else:
             res = self.engine.process(frame, self.spec.min_score)
-        finally:
-            self.busy = False
-        self._last_thumb, self._last_area, self._last_result = thumb, area, res
-        self._last_gray = small_gray(frame.bgr)
+        gray = small_gray(frame.bgr)
+        self._refine_frame = (thumb, gray, area)  # кадр, который сейчас уточняет ИИ
         if time.monotonic() - self._saved_at > 300:  # память переводов — на диск раз в 5 минут
             self._saved_at = time.monotonic()
             self.engine.translator.save_cache()
         log.debug("кадр: OCR %d мс, перевод %d мс, абзацев %d", res.ocr_ms, res.mt_ms, len(res.blocks))
-        if res.pending and self.ai_only and getattr(self.engine, "llm", None) is not None:
+        if res.pending and self.ai_only and getattr(self.engine, "llm", None) is not None \
+                and not self._screen_changed:
             # Только ИИ: быстрый перевод не показываем, ждём перевод ИИ для всех абзацев.
+            # На экране пока старый перевод — его и стережёт сторож.
             done = self._refine(res, grabber, quiet=True)
             if done is None:
-                self._last_thumb = None  # прервали — переведём этот экран заново на следующем шаге
+                with self._shown_lock:
+                    self._retranslate = True  # прервали — переведём экран заново на следующем шаге
                 return 0
-            self._last_result = done
             if not done.shown:
+                done = self._settle(done, thumb, gray, area)
                 self.on_result(done, "full")
         else:
+            res = self._settle(res, thumb, gray, area)
             self.on_result(res, "full")
-            if res.pending:
+            if res.pending and not self._screen_changed:
                 self._refine(res, grabber)
         if res.pending:
             if getattr(self.engine, "llm", None) is not None and time.monotonic() - self._llm_saved_at > 120:

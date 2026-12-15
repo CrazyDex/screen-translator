@@ -153,7 +153,7 @@ def run_gui(args) -> int:
     from screen_translator.core.worker import CaptureSpec, Worker
     from screen_translator.ui import theme, winutil
     from screen_translator.ui.help import HelpDialog
-    from screen_translator.ui.hotkeys import HotkeyManager
+    from screen_translator.ui.hotkeys import HotkeyManager, key_title
     from screen_translator.ui.overlay import Overlay
     from screen_translator.ui.region import RegionSelector
     from screen_translator.ui.settings_window import SettingsWindow
@@ -295,7 +295,7 @@ def run_gui(args) -> int:
                         log.debug("снимок окна перевода: %s", e)
                 self._snap_timer = QTimer(self)
                 self._snap_timer.timeout.connect(_snapshot)
-                self._snap_timer.start(1000)
+                self._snap_timer.start(int(os.environ.get("ST_SNAPSHOT_MS", "1000")))
             self._fg_last = None
             self._fg_timer = QTimer(self)
             self._fg_timer.timeout.connect(self._log_foreground)
@@ -338,6 +338,10 @@ def run_gui(args) -> int:
                                  own_windows=lambda: list(self._own_rects),
                                  make_llm=make_llm(s))
             self.worker.ai_only = s.ai_show == "ai"
+            # Сторож экрана снимает экран из второго потока: только когда окно перевода не попадает в снимок
+            # (иначе пришлось бы прятать его по три раза в секунду) и кадр берётся не из игры.
+            self.worker.can_watch = lambda: (getattr(self, "link", None) is None and self.overlay.sink is None
+                                             and bool(self.overlay.capture_excluded))
             self.worker.start()
             if self.running and s.mode == "auto":
                 self.worker.set_auto(True)
@@ -357,6 +361,11 @@ def run_gui(args) -> int:
                     # Только видимая часть: окно настроек позади браузера или игры не вырезает дыру
                     # в распознавании (абзацы читались узкой полоской слева) и в переводе.
                     rects += winutil.uncovered_parts(int(w.winId()), r)
+            if winutil.IS_WIN:
+                try:
+                    rects += winutil.taskbar_parts()
+                except Exception as e:  # noqa: BLE001
+                    log.debug("панель задач: %s", e)
             wins = winutil.visible_windows() if winutil.IS_WIN else []
             if rects != self._own_rects or wins != self.overlay.windows:
                 self.overlay.own_rects = list(rects)
@@ -817,6 +826,11 @@ def run_gui(args) -> int:
                               "hide": s.hk_hide, "display": s.hk_display, "hold": s.hk_hold, "lens": s.hk_lens})
 
         def _on_hotkey(self, name: str) -> None:
+            if self.window and hasattr(self.window, "on_key_fired"):
+                try:
+                    self.window.on_key_fired(name)  # проверка клавиши в настройках: «работает»
+                except Exception:
+                    log.exception("проверка клавиши")
             {"translate": self.translate_now, "toggle": self.toggle_running, "region": self.select_region,
              "hide": self.toggle_hidden, "display": self.toggle_display, "lens": self.toggle_lens,
              "hold": self.hold_start, "hold_up": self.hold_end}.get(name, lambda: None)()
@@ -935,7 +949,7 @@ def run_gui(args) -> int:
             self.act_now.setText(f"Перевести сейчас\t{s.hk_translate}")
             self.act_hide.setText(f"Спрятать перевод\t{s.hk_hide}")
             self.act_region.setText(f"Выбрать область…\t{s.hk_region}")
-            self.act_lens.setText(f"Лупа\t{s.hk_lens}")
+            self.act_lens.setText(f"Лупа\t{key_title(s.hk_lens)}")
 
         def _set_mode(self, mode: str) -> None:
             self.settings.mode = mode

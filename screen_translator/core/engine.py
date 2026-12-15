@@ -28,6 +28,12 @@ class Result:
     stats: dict = field(default_factory=dict)
     pending: list[int] = field(default_factory=list)  # абзацы, которые ещё ждут перевода ИИ
     shown: bool = False                    # уже показан (по частям, пока ждали ИИ)
+    # Места убранных абзацев (рамки на рабочем столе), которые ещё не распознаны заново: их закрыло
+    # всплывшее окно. Когда картинка рядом сменится (окно закрылось), они распознаются снова.
+    holes: list = field(default_factory=list)
+    # Абзацы, убранные сразу, как только под ними сменилась картинка (ещё до распознавания). Это ещё не
+    # «дыры»: если сейчас всплыло окно, распознаём только его, а эти места станут дырами после этого.
+    hidden: list = field(default_factory=list)
 
 
 class Engine:
@@ -47,9 +53,28 @@ class Engine:
     def devices(self) -> tuple[str, str]:
         return self.ocr.device, self.translator.device
 
-    def process(self, frame: Frame, min_score: float = 0.6) -> Result:
+    def process(self, frame: Frame, min_score: float = 0.6, crops: list[tuple[int, int, int, int]] | None = None,
+                keep: list[Block] | tuple = ()) -> Result:
+        """crops — распознать только эти куски кадра (x0, y0, x1, y1 в пикселях кадра): там, где картинка
+        сменилась (всплыла подсказка, открылось меню). Остальной перевод берётся готовым из keep —
+        это абзацы в координатах рабочего стола, которые не задевают куски."""
         t0 = time.perf_counter()
-        lines = self.ocr(frame.bgr, min_score=min_score)
+        if crops is not None:
+            lines = []
+            for x0, y0, x1, y1 in crops:
+                part = self.ocr(np.ascontiguousarray(frame.bgr[y0:y1, x0:x1]), min_score=min_score)
+                H, W = frame.bgr.shape[:2]
+                for ln in part:
+                    a, b, c, d = ln.box
+                    # строка, обрезанная краем куска, — кусок текста под всплывшим окном: не переводим
+                    if (a <= 2 and x0 > 0) or (b <= 2 and y0 > 0) or (c >= x1 - x0 - 2 and x1 < W) \
+                            or (d >= y1 - y0 - 2 and y1 < H):
+                        continue
+                    ln.box = (a + x0, b + y0, c + x0, d + y0)
+                    lines.append(ln)
+            lines.sort(key=lambda ln: (ln.box[1], ln.box[0]))
+        else:
+            lines = self.ocr(frame.bgr, min_score=min_score)
         t1 = time.perf_counter()
         blocks = [b for b in group_lines(lines) if worth_translating(b.text)]
         if blocks:
@@ -57,7 +82,7 @@ class Engine:
                 b.translation = t
         t2 = time.perf_counter()
         rgb = frame.rgb
-        out, pending = [], []
+        out, pending = list(keep), []
         llm = self.llm
         for b in blocks:
             if not b.translation.strip() or b.translation.strip() == b.text.strip():
@@ -114,6 +139,56 @@ def stale_blocks(blocks: list[Block], area: tuple[int, int, int, int], old_thumb
         if sub.size == 0 or sub.any():
             out.append(i)
     return out
+
+
+def plan_crop(blocks: list[Block], area: tuple[int, int, int, int], old_thumb: np.ndarray, new_thumb: np.ndarray,
+              cell: int = 10, margin: int = 12, max_part: float = 0.4, holes=(), hidden=()):
+    """Если картинка сменилась в нескольких местах (подсказка, меню, всплывающее окно, строка адреса
+    ссылки внизу), вернуть (crops, keep): куски кадра, которые надо распознать заново, и абзацы, которые
+    остаются как были. None — сменилось слишком много (прокрутка, другая страница): распознаём весь кадр."""
+    import cv2
+
+    from screen_translator.core.capture import changed_cells
+
+    mask = changed_cells(old_thumb, new_thumb)
+    if not mask.any():
+        return None
+    step = max(1, cell // 2) * 2
+    left, top, w, h = area
+    m = cv2.dilate(mask.astype(np.uint8), np.ones((3, 3), np.uint8))  # соседние клетки — одно место
+    n, _, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+    rects = []
+    for i in range(1, n):
+        x, y, cw, ch = (int(v) for v in stats[i, :4])
+        rects.append([max(0, x * step - margin), max(0, y * step - margin),
+                      min(w, (x + cw) * step + margin), min(h, (y + ch) * step + margin)])
+    # Абзацы, которые задевает кусок, убираем: их закрыло всплывшее окно (или они сменились), а остальной
+    # перевод остаётся как был. Когда окно закроется, экран вернётся к прежнему — его перевод программа помнит.
+    def hits(box, r):
+        return box[0] - left < r[2] and box[2] - left > r[0] and box[1] - top < r[3] and box[3] - top > r[1]
+
+    # Места абзацев, убранных раньше (их закрывало всплывшее окно), которые задевает кусок, распознаём целиком:
+    # окно закрылось — абзац снова виден.
+    rest = list(holes)
+    grew = True
+    while grew:
+        grew = False
+        left_over = []
+        for hb in rest:
+            r = next((r for r in rects if hits(hb, r)), None)
+            if r is None:
+                left_over.append(hb)
+                continue
+            r[0], r[1] = max(0, min(r[0], int(hb[0] - left) - margin)), max(0, min(r[1], int(hb[1] - top) - margin))
+            r[2], r[3] = min(w, max(r[2], int(hb[2] - left) + margin)), min(h, max(r[3], int(hb[3] - top) + margin))
+            grew = True
+        rest = left_over
+    keep, gone = [], []
+    for b in blocks:
+        (gone if any(hits(b.box, r) for r in rects) else keep).append(b)
+    if sum((r[2] - r[0]) * (r[3] - r[1]) for r in rects) > max_part * w * h:
+        return None
+    return [tuple(r) for r in rects], keep, rest + [tuple(b.box) for b in gone] + [tuple(b) for b in hidden]
 
 
 def small_gray(bgr: np.ndarray) -> np.ndarray:
