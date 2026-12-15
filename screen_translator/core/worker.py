@@ -66,6 +66,8 @@ class Worker(threading.Thread):
         # «Только ИИ», а текст меняется быстрее, чем ИИ успевает (субтитры видео, реплики в игре): сколько раз
         # подряд перевод ИИ бросили. С двух — показываем быстрый перевод сразу, ИИ уточняет, когда успевает.
         self._ai_aborts = 0
+        self._calm = 0               # шагов подряд без новой картинки (видео встало, ролик кончился)
+        self._skip_recall = False    # перевести экран заново через ИИ, а не брать быстрый перевод из памяти
         self._llm_restarts = 0        # перезапусков ИИ за сеанс
         # Сторож экрана (см. _watch_loop): можно ли снимать экран из второго потока (окно перевода
         # исключено из снимков, не игра) и как часто.
@@ -83,6 +85,10 @@ class Worker(threading.Thread):
         # Переводы нескольких последних экранов: подсказка закрылась, меню свернулось — экран стал как был,
         # и его перевод показывается сразу, без нового распознавания.
         self._memory: list[tuple] = []
+        # Лупа: (x0, y0, x1, y1) на экране или None. Пока она включена, распознаём только место под ней —
+        # кусок в несколько раз меньше экрана, и субтитры видео успевают перевестись, пока они видны.
+        self.focus: Callable[[], tuple | None] | None = None
+        self._seen: list[tuple] = []  # (рамка экрана, миниатюра, область): что уже распознано и с какой картинки
 
     # --- команды из интерфейса ---
     def translate_now(self) -> None:
@@ -294,7 +300,8 @@ class Worker(threading.Thread):
         next_tick = time.monotonic()
         unstable = 0
         while self._running:
-            timeout = max(0.0, next_tick - time.monotonic()) if self.auto else None
+            active = self.auto or self._focus_raw() is not None
+            timeout = max(0.0, next_tick - time.monotonic()) if active else None
             force = False
             try:
                 cmd, arg = self._q.get(timeout=timeout)
@@ -304,16 +311,19 @@ class Worker(threading.Thread):
                 return
             if cmd == "auto":
                 self.auto = arg
+                self._seen = []
                 self._last_thumb = self._base_thumb = None
                 self._memory.clear()
                 next_tick = time.monotonic()
                 continue
             if cmd == "spec":
                 self.spec = arg
+                self._seen = []
                 self._last_thumb = self._base_thumb = None
                 self._memory.clear()
                 continue
             if cmd == "reset":
+                self._seen = []
                 self._last_thumb = self._base_thumb = None
                 self._memory.clear()
                 continue
@@ -329,7 +339,7 @@ class Worker(threading.Thread):
                 continue
             if cmd == "now":
                 force = True
-            elif not self.auto:
+            elif not (self.auto or self._focus_raw() is not None):
                 continue
             next_tick = time.monotonic() + self.spec.interval_ms / 1000
             try:
@@ -461,8 +471,13 @@ class Worker(threading.Thread):
             self.on_status("ready", "Экран снова виден")
         thumb = thumbnail(frame.bgr)
         area = (frame.left, frame.top, frame.bgr.shape[1], frame.bgr.shape[0])
+        lens = self._focus_box(area)
+        need_lens = lens is not None and not self._covered(lens, area, thumb)
+        moving = unstable >= 3  # картинка меняется всё время (видео, игра): ждать, пока устоится, бесполезно
         if not force:
-            if area == self._last_area and not changed(self._last_thumb, thumb) and not self._retranslate:
+            if area == self._last_area and not changed(self._last_thumb, thumb) and not self._retranslate \
+                    and not need_lens:
+                self._calm_tick()
                 return 0
             # Прокрутка страницы или сдвиг камеры: сразу двигаем готовый перевод вместе с текстом.
             # Экран меняется: сразу убираем плашки, под которыми текст исчез или сменился.
@@ -480,14 +495,20 @@ class Worker(threading.Thread):
                         self.on_result(new, "partial")
             # Ждём, пока картинка устоится (анимация, прокрутка, подсказка, которая всплывает с задержкой
             # после наведения): переснимаем через 350 мс. Иначе секунды распознавания уйдут на кадр без неё.
-            if unstable < 3:
+            if unstable < 3 and not (lens is not None and not need_lens):
                 time.sleep(0.35)
                 frame2 = self._grab(grabber)
                 thumb2 = thumbnail(frame2.bgr)
                 if changed(thumb, thumb2):
                     return unstable + 1
                 frame, thumb = frame2, thumb2
-        if not force:
+            if lens is not None and self._covered(lens, area, thumb) and not self._skip_recall:
+                # Под лупой всё как было (менялось где-то в стороне), а видно только её — распознавать нечего.
+                with self._shown_lock:
+                    self._retranslate = False
+                self._calm_tick()
+                return 3 if moving else 0
+        if not force and not need_lens and not self._skip_recall:
             mem = self._recall(thumb, area)
             if mem is not None:  # этот экран переводили только что — показываем готовое
                 log.debug("экран как раньше, перевод из памяти (%d абзацев)", len(mem[3].blocks))
@@ -502,11 +523,69 @@ class Worker(threading.Thread):
             self._retranslate = False
             self._watch_seen = None
             self._refine_blocks = []
+        self._calm = 0
+        self._skip_recall = False
         self.busy = True
         try:
-            return self._process(frame, thumb, area, grabber)
+            self._process(frame, thumb, area, grabber)
+            return 3 if moving else 0
         finally:
             self.busy = False
+
+    def _calm_tick(self) -> None:
+        """Видео встало (пауза, конец ролика, обычный экран игры): «только ИИ» снова в силе — переводим
+        текущий текст через ИИ, а не оставляем быстрый перевод."""
+        if not (self.ai_only and self._ai_aborts >= 2):
+            return
+        self._calm += 1
+        if self._calm >= 2:
+            log.debug("текст успокоился: снова перевожу через ИИ")
+            self._ai_aborts = self._calm = 0
+            with self._shown_lock:
+                self._retranslate = True
+            self._skip_recall = True
+
+    # --- лупа ---
+    def _focus_raw(self):
+        if self.focus is None:
+            return None
+        try:
+            return self.focus()
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _focus_box(self, area):
+        """Рамка лупы внутри снимаемой области или None (лупа выключена, вне области или почти во весь экран)."""
+        f = self._focus_raw()
+        if not f:
+            return None
+        left, top, w, h = area
+        x0, y0, x1, y1 = max(left, f[0]), max(top, f[1]), min(left + w, f[2]), min(top + h, f[3])
+        if x1 - x0 < 16 or y1 - y0 < 16 or (x1 - x0) * (y1 - y0) > 0.5 * w * h:
+            return None
+        return int(x0), int(y0), int(x1), int(y1)
+
+    @staticmethod
+    def _lens_crop(box, area):
+        """Распознаём с запасом вокруг лупы: строка, которую она задела краем, нужна целиком, а при
+        небольшом сдвиге мыши распознавать заново не придётся."""
+        left, top, w, h = area
+        mx, my = (box[2] - box[0]) * 0.1, (box[3] - box[1]) * 0.2
+        return (int(max(left, box[0] - mx)), int(max(top, box[1] - my)),
+                int(min(left + w, box[2] + mx)), int(min(top + h, box[3] + my)))
+
+    def _covered(self, box, area, thumb) -> bool:
+        """Место под лупой уже распознано, и картинка там с тех пор не менялась."""
+        left, top = area[0], area[1]
+        for r, th, ar in reversed(self._seen):
+            if ar != area or th is None or th.shape != thumb.shape:
+                continue
+            if r[0] <= box[0] and r[1] <= box[1] and r[2] >= box[2] and r[3] >= box[3]:
+                mask = changed_cells(th, thumb)
+                sub = mask[max(0, (box[1] - top) // 10):(box[3] - top) // 10 + 1,
+                           max(0, (box[0] - left) // 10):(box[2] - left) // 10 + 1]
+                return not sub.any()
+        return False
 
     def _remember(self, thumb, gray, area, res: Result) -> None:
         with self._shown_lock:
@@ -557,6 +636,22 @@ class Worker(threading.Thread):
                     plan = plan_crop(base.blocks, area, self._base_thumb, thumb, holes=base.holes)
                 except Exception as e:  # noqa: BLE001
                     log.debug("частичное распознавание: %s", e)
+        lens = self._focus_box(area)
+        if lens is not None:
+            ex = self._lens_crop(lens, area)
+            keep = []
+            with self._shown_lock:
+                base = self._base_result
+                if base is not None and self._base_area == area and self._base_thumb is not None:
+                    gone = set(stale_blocks(base.blocks, area, self._base_thumb, thumb))
+                    keep = [b for i, b in enumerate(base.blocks) if i not in gone and not (
+                        b.box[0] < ex[2] and b.box[2] > ex[0] and b.box[1] < ex[3] and b.box[3] > ex[1])]
+            fl, ft = frame.left, frame.top
+            plan = ([(ex[0] - fl, ex[1] - ft, ex[2] - fl, ex[3] - ft)], keep, [])
+            seen = ex
+        else:
+            seen = (area[0], area[1], area[0] + area[2], area[1] + area[3])
+        self._seen = self._seen[-11:] + [(seen, thumb, area)]
         if plan is not None:
             crops, keep, holes = plan
             res = self.engine.process(frame, self.spec.min_score, crops=crops, keep=keep)
@@ -591,11 +686,10 @@ class Worker(threading.Thread):
         else:
             res = self._settle(res, thumb, gray, area)
             self.on_result(res, "full")
-            if res.pending and not self._screen_changed:
-                done = self._refine(res, grabber)
-                if fast_first:
-                    # Текст успокоился (ИИ дважды успел до смены) — снова ждём ИИ, как просили.
-                    self._ai_aborts = min(4, self._ai_aborts + 1) if done is None else self._ai_aborts - 1
+            # Текст меняется быстрее, чем успевает ИИ (видео): ИИ не запускаем вовсе — он занял бы видеокарту,
+            # и распознавание следующей строки шло бы в разы дольше. Встанет картинка — переведём через ИИ.
+            if res.pending and not self._screen_changed and not fast_first:
+                self._refine(res, grabber)
         if res.pending:
             if getattr(self.engine, "llm", None) is not None and time.monotonic() - self._llm_saved_at > 120:
                 self._llm_saved_at = time.monotonic()

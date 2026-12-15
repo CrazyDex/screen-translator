@@ -152,3 +152,48 @@ def test_change_away_from_text_does_not_interrupt_ai():
     assert Worker._touches_text(blocks, area, old, popup)
     page = np.full((50, 80), 30, np.int16)  # другая страница
     assert Worker._touches_text([], area, old, page)
+
+
+def test_lens_recognizes_only_under_itself_and_follows_the_mouse():
+    g, e, res, st = FakeGrabber(), FakeEngine(), [], []
+    box = [(100, 80, 160, 100)]
+    w = Worker(lambda: e, CaptureSpec(interval_ms=300), on_result=lambda r, k: res.append(k),
+               on_status=lambda c, t: st.append(c), make_grabber=lambda: g)
+    w.focus = lambda: box[0]
+    w.start()
+    try:
+        w.translate_now()  # ручной режим: лупу включили
+        assert wait(lambda: e.calls == 1)
+        assert e.crops[0] == [(94, 76, 166, 104)]  # только место под лупой (с запасом), а не весь экран
+        time.sleep(0.8)
+        assert e.calls == 1, "под лупой ничего не менялось — распознавать снова не нужно"
+        box[0] = (20, 140, 80, 160)  # мышь ушла в другое место
+        assert wait(lambda: e.calls == 2), "лупа должна распознать новое место и в ручном режиме"
+        assert e.crops[1] == [(14, 136, 86, 164)]
+        g.img[140:160, 20:80] = 220  # под лупой сменилась картинка (субтитр)
+        assert wait(lambda: e.calls == 3)
+        box[0] = None  # лупу выключили — дальше ручной режим ждёт команды
+        n = e.calls
+        time.sleep(0.8)
+        assert e.calls == n
+    finally:
+        w.stop()
+        w.join(3)
+
+
+def test_playing_video_is_translated_without_waiting_for_a_still_picture():
+    """Видео меняется каждый кадр: ждать, пока картинка устоится, нельзя — субтитр пропадёт раньше."""
+    class VideoGrabber(FakeGrabber):
+        def grab(self, monitor, region=None):
+            self.img[100:200, :] = np.random.randint(0, 255, (100, 300, 3), np.uint8)
+            return super().grab(monitor, region)
+
+    g, e, res, st = VideoGrabber(), FakeEngine(), [], []
+    w = make(g, e, res, st)
+    try:
+        w.set_auto(True)
+        time.sleep(4.0)
+        assert e.calls >= 6, e.calls
+    finally:
+        w.stop()
+        w.join(3)

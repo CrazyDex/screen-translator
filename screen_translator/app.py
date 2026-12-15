@@ -338,6 +338,7 @@ def run_gui(args) -> int:
                                  own_windows=lambda: list(self._own_rects),
                                  make_llm=make_llm(s))
             self.worker.ai_only = s.ai_show == "ai"
+            self.worker.focus = lambda: self.overlay.lens_phys if self.overlay.lens_on else None
             # Сторож экрана снимает экран из второго потока: только когда окно перевода не попадает в снимок
             # (иначе пришлось бы прятать его по три раза в секунду) и кадр берётся не из игры.
             self.worker.can_watch = lambda: (getattr(self, "link", None) is None and self.overlay.sink is None
@@ -849,6 +850,13 @@ def run_gui(args) -> int:
                     self._set_status("working", "Распознаю и перевожу…")
                     self.worker.translate_now()
             self.overlay.set_lens(on)
+            if not on:
+                self._after_lens()
+
+        def _after_lens(self) -> None:
+            # Лупа распознавала только место под собой — без неё переводим весь экран заново.
+            if self.worker and self.running and self.settings.mode == "auto":
+                self.worker.translate_now()
 
         def hold_start(self) -> None:
             """Клавиша удержания нажата: перевести экран и показывать перевод, пока её держат."""
@@ -875,6 +883,7 @@ def run_gui(args) -> int:
             if getattr(self, "_hold_lens", False):
                 self._hold_lens = False
                 self.overlay.set_lens(False)
+                self._after_lens()
                 return
             if self._hold_shown:
                 self._hold_shown = False

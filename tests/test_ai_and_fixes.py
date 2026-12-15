@@ -404,12 +404,24 @@ def test_slow_ai_does_not_hold_up_new_screen():
     assert time.monotonic() - t0 < 1.5
 
 
-def test_ai_only_shows_fast_translation_when_text_changes_faster_than_ai():
-    """Субтитры видео: каждая строка держится меньше, чем думает ИИ. После двух брошенных переводов
-    показываем быстрый перевод сразу, а не пустой экран."""
-    w = Worker(lambda: None, CaptureSpec(), on_result=lambda r, k: None, on_status=lambda c, t: None,
-               make_grabber=FakeGrabber)
+def test_video_in_ai_only_mode_shows_fast_translation_and_leaves_gpu_to_recognition():
+    """Строки видео сменяются быстрее, чем думает ИИ: показываем быстрый перевод и ИИ не запускаем
+    (он занял бы видеокарту). Картинка встала — текст переводится через ИИ."""
+    llm = FakeLlm()
+    got = []
+    w = Worker(lambda: RefineEngine(llm), CaptureSpec(interval_ms=300),
+               on_result=lambda r, k: got.append((k, [b.translation for b in r.blocks])),
+               on_status=lambda c, t: None, make_grabber=FakeGrabber)
     w.ai_only = True
-    assert not (w.ai_only and w._ai_aborts >= 2)
-    w._ai_aborts = 2
-    assert w.ai_only and w._ai_aborts >= 2
+    w._ai_aborts = 2  # два перевода ИИ подряд бросили: текст меняется быстрее
+    w.start()
+    try:
+        w.translate_now()
+        assert wait(lambda: ("full", ["быстрый перевод"]) in got)
+        assert llm.calls == 0
+        w.set_auto(True)  # картинка стоит — через пару шагов перевод ИИ
+        assert wait(lambda: ("full", ["перевод ИИ"]) in got or ("refine", ["перевод ИИ"]) in got)
+        assert w._ai_aborts == 0
+    finally:
+        w.stop()
+        w.join(3)

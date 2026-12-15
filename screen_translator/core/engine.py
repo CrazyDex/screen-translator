@@ -212,7 +212,7 @@ def _touched(box, mask, left: int, top: int, step: int) -> bool:
 
 
 def plan_crop(blocks: list[Block], area: tuple[int, int, int, int], old_thumb: np.ndarray, new_thumb: np.ndarray,
-              cell: int = 10, margin: int = 12, max_part: float = 0.4, holes=(), hidden=()):
+              cell: int = 10, margin: int = 12, max_part: float = 0.6, holes=(), hidden=()):
     """Если картинка сменилась в нескольких местах (подсказка, меню, всплывающее окно, строка адреса
     ссылки внизу), вернуть (crops, keep): куски кадра, которые надо распознать заново, и абзацы, которые
     остаются как были. None — сменилось слишком много (прокрутка, другая страница): распознаём весь кадр."""

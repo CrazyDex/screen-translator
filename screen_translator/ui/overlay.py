@@ -77,6 +77,7 @@ class Overlay(QWidget):
         self.lens_cm = 10.0             # ширина лупы в сантиметрах (высота — половина)
         self._lens_pos: QPointF | None = None
         self._lens_rect = QRectF()
+        self.lens_phys: tuple | None = None    # рамка лупы в пикселях экрана — её место распознаёт переводчик
         self._lens_cache: tuple | None = None   # (ключ, картинка перевода целиком) — чтобы не раскладывать каждый кадр
         self._lens_timer = QTimer(self)
         self._lens_timer.timeout.connect(self._lens_follow)
@@ -290,6 +291,7 @@ class Overlay(QWidget):
         else:
             self._lens_timer.stop()
             self._lens_cache = None
+            self.lens_phys = None
         if on and not self.user_hidden and self.result and self.result.blocks and not self.isVisible():
             self.show()
         self.update()
@@ -312,6 +314,13 @@ class Overlay(QWidget):
         self._lens_pos = pos
         w, h = self.lens_size()
         self._lens_rect = QRectF(pos.x() - w / 2, pos.y() - h / 2, w, h)
+        k = 1.0 if self.sink is not None else (self._dpr or 1.0)
+        phys = winutil.cursor_pos()
+        if phys is None:
+            ox, oy = self._origin
+            phys = (ox + pos.x() * (self._dpr or 1.0), oy + pos.y() * (self._dpr or 1.0))
+        pw, ph = w * k, h * k
+        self.lens_phys = (int(phys[0] - pw / 2), int(phys[1] - ph / 2), int(phys[0] + pw / 2), int(phys[1] + ph / 2))
         if self.sink is not None:
             self._push()
         elif self.isVisible():
