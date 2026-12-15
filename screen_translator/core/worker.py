@@ -178,6 +178,22 @@ class Worker(threading.Thread):
         self._refine_blocks = blocks
         checked = started = time.monotonic()
         shown_early = False
+
+        def show_now() -> None:
+            # ИИ медленный (процессор, длинный текст, занятая видеокарта): не держим экран без перевода —
+            # показываем быстрый перевод, а ИИ уточняет абзацы на глазах.
+            nonlocal quiet, shown_early
+            if not quiet or self._screen_changed:
+                return
+            quiet = False
+            part = Result(list(blocks), res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [], holes=list(res.holes))
+            if self._refine_frame:
+                part = self._settle(part, *self._refine_frame)
+            else:
+                self._last_result = part
+            self.on_result(part, "full")
+            shown_early = True
+
         for i in res.pending:
             if not self._running or not self._q.empty() or self.engine.llm is not llm:
                 return None
@@ -190,7 +206,8 @@ class Worker(threading.Thread):
                     return None  # текст на экране сменился — сначала новый кадр
             b = blocks[i]
             try:
-                t = self._ask_llm(llm, b.text)
+                t = self._ask_llm(llm, b.text, on_slow=show_now if quiet else None,
+                                  slow_at=started + self.ai_wait_s)
                 if t is _GAVE_UP:
                     return None  # картинка сменилась, пока ИИ думал, — сначала переводим новый экран
                 self._llm_errors = 0
@@ -214,24 +231,15 @@ class Worker(threading.Thread):
                             self._remember(*self._refine_frame, res)
                         self.on_result(res, "refine")
             if quiet and time.monotonic() - started > self.ai_wait_s:
-                # ИИ медленный (процессор, длинный текст): не держим экран пустым — показываем то,
-                # что есть, а остальные абзацы уточняем на глазах.
                 if self._screen_changed:
                     return None
-                quiet = False
-                part = Result(list(blocks), res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [], holes=list(res.holes))
-                if self._refine_frame:
-                    part = self._settle(part, *self._refine_frame)
-                else:
-                    self._last_result = part
-                self.on_result(part, "full")
-                shown_early = True
+                show_now()
         final = Result(list(blocks), res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [], holes=list(res.holes))
         if shown_early:
             final.shown = True  # уже показан по частям — второй раз целиком не нужен
         return final
 
-    def _ask_llm(self, llm, text: str):
+    def _ask_llm(self, llm, text: str, on_slow=None, slow_at: float = 0.0):
         """Один абзац ИИ на слабой видеокарте думает до 30 секунд. Ждём ответ, но бросаем ожидание, как только
         сменилась картинка или пришла команда: быстрый перевод новой подсказки не должен ждать ИИ. Брошенный
         ответ всё равно доходит и попадает в память ИИ — при следующем показе этого текста он возьмётся оттуда."""
@@ -248,6 +256,9 @@ class Worker(threading.Thread):
             th.join(0.1)
             if th.is_alive() and (self._screen_changed or not self._running or not self._q.empty()):
                 return _GAVE_UP
+            if on_slow is not None and th.is_alive() and time.monotonic() > slow_at:
+                on_slow()  # ответ ещё не готов, а ждать дольше нельзя — показать быстрый перевод
+                on_slow = None
         if "e" in box:
             raise box["e"]
         return box.get("t", "")

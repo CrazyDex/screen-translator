@@ -355,8 +355,9 @@ def test_ai_only_shows_partial_result_when_llm_is_slow():
     try:
         w.translate_now()
         assert wait(lambda: any(k == "refine" for k, _ in got))
-        assert got[0] == ("full", ["ИИ 0", "быстрый 1"])   # ждать весь ИИ не стали
-        assert got[-1] == ("refine", ["ИИ 0", "ИИ 1"])
+        # ИИ думает дольше, чем можно ждать, — сразу быстрый перевод, ИИ уточняет на глазах
+        assert got[0] == ("full", ["быстрый 0", "быстрый 1"])
+        assert wait(lambda: got[-1] == ("refine", ["ИИ 0", "ИИ 1"]))
     finally:
         w.stop()
         w.join(3)
