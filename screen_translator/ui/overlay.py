@@ -12,8 +12,8 @@ from __future__ import annotations
 import logging
 import sys
 
-from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QRegion, QTextOption
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QRegion, QTextOption
 from PySide6.QtWidgets import QWidget
 
 from screen_translator.core.capture import Monitor
@@ -72,6 +72,14 @@ class Overlay(QWidget):
         # за окно, в котором стоит его текст, и не закрывает другие окна и настройки переводчика.
         self.windows: list[tuple[int, int, int, int]] = []
         self.own_rects: list[tuple[int, int, int, int]] = []
+        # Лупа: перевод идёт в фоне невидимо, а виден только внутри эллипса у курсора.
+        self.lens_on = False
+        self.lens_cm = 10.0             # ширина лупы в сантиметрах (высота — половина)
+        self._lens_pos: QPointF | None = None
+        self._lens_rect = QRectF()
+        self._lens_cache: tuple | None = None   # (ключ, картинка перевода целиком) — чтобы не раскладывать каждый кадр
+        self._lens_timer = QTimer(self)
+        self._lens_timer.timeout.connect(self._lens_follow)
         self.subs_position = "bottom"
         self.subs_font_size = 24
         self.subs_max_lines = 10
@@ -153,7 +161,7 @@ class Overlay(QWidget):
             return
         res = self.result
         try:
-            if self._sink_hidden or self.user_hidden or not res or not res.blocks:
+            if self._sink_hidden or self.user_hidden or not res or not res.blocks or self._lens_hides():
                 link.hide()
                 return
             w, h = link.size
@@ -166,10 +174,7 @@ class Overlay(QWidget):
             p = QPainter(img)
             p.setRenderHint(QPainter.Antialiasing)
             p.setRenderHint(QPainter.TextAntialiasing)
-            if self.display == "subs":
-                self._paint_subs(p, res.blocks)
-            else:
-                self._paint_over(p, res.blocks)
+            self._paint_all(p, res.blocks)
             p.end()
             link.show(img.constBits(), w, h)
         except Exception:
@@ -245,11 +250,110 @@ class Overlay(QWidget):
         p.setCompositionMode(QPainter.CompositionMode_SourceOver)
         res = self.result
         if res and res.blocks:
-            if self.display == "subs":
-                self._paint_subs(p, res.blocks)
-            else:
-                self._paint_over(p, res.blocks)
+            self._paint_all(p, res.blocks)
         p.end()
+
+    def _paint_all(self, p: QPainter, blocks: list[Block]) -> None:
+        if self.lens_on:
+            self._paint_lens(p, blocks)
+        elif self.display == "lens":
+            return  # режим «лупа»: пока лупа не включена, перевод не виден
+        elif self.display == "subs":
+            self._paint_subs(p, blocks)
+        else:
+            self._paint_over(p, blocks)
+
+    # --- лупа ---
+    def _lens_hides(self) -> bool:
+        return self.display == "lens" and not self.lens_on
+
+    def lens_size(self) -> tuple[float, float]:
+        """Размер лупы в пикселях окна: ширина из сантиметров по настоящему DPI экрана, высота — половина."""
+        scr = self._screen or QGuiApplication.primaryScreen()
+        dpi = 96.0
+        if scr is not None:
+            phys = scr.physicalDotsPerInch()
+            dpi = phys / (self._dpr or 1.0) if 50 <= phys <= 600 else scr.logicalDotsPerInch()
+        if self.sink is not None:
+            dpi = dpi * (self._dpr or 1.0)
+        w = self.lens_cm / 2.54 * dpi
+        b = self._bounds()
+        w = max(120.0, min(w, b.width() * 0.9))
+        return w, max(60.0, min(w / 2, b.height() * 0.9))
+
+    def set_lens(self, on: bool) -> None:
+        self.lens_on = on
+        self._lens_pos = None
+        if on:
+            self._lens_follow()
+            self._lens_timer.start(33 if self.sink is not None else 16)
+        else:
+            self._lens_timer.stop()
+            self._lens_cache = None
+        if on and not self.user_hidden and self.result and self.result.blocks and not self.isVisible():
+            self.show()
+        self.update()
+
+    def _cursor_local(self) -> QPointF:
+        phys = winutil.cursor_pos()
+        if phys is not None:
+            ox, oy = self._origin
+            r = self._dpr or 1.0
+            return QPointF((phys[0] - ox) / r, (phys[1] - oy) / r)
+        return QPointF(self.mapFromGlobal(QCursor.pos()))
+
+    def _lens_follow(self) -> None:
+        if not self.lens_on:
+            return
+        pos = self._cursor_local()
+        if self._lens_pos is not None and abs(pos.x() - self._lens_pos.x()) < 1 and abs(pos.y() - self._lens_pos.y()) < 1:
+            return
+        old = QRectF(self._lens_rect)
+        self._lens_pos = pos
+        w, h = self.lens_size()
+        self._lens_rect = QRectF(pos.x() - w / 2, pos.y() - h / 2, w, h)
+        if self.sink is not None:
+            self._push()
+        elif self.isVisible():
+            QWidget.update(self, (old | self._lens_rect).adjusted(-4, -4, 4, 4).toAlignedRect())
+
+    def _lens_layer(self, blocks: list[Block]) -> QImage:
+        """Перевод целиком, как в режиме «поверх», — картинкой; лупа показывает её кусок."""
+        b = self._bounds()
+        key = (id(self.result), len(blocks), b.width(), b.height(), self._origin, self._dpr, self.font_scale,
+               self.plate_opacity, tuple(self.windows), tuple(self.own_rects))
+        if self._lens_cache is not None and self._lens_cache[0] == key:
+            return self._lens_cache[1]
+        k = 1.0 if self.sink is not None else (self.devicePixelRatioF() or 1.0)
+        img = QImage(max(1, round(b.width() * k)), max(1, round(b.height() * k)), QImage.Format_ARGB32_Premultiplied)
+        img.setDevicePixelRatio(k)
+        img.fill(0)
+        q = QPainter(img)
+        q.setRenderHint(QPainter.Antialiasing)
+        q.setRenderHint(QPainter.TextAntialiasing)
+        self._paint_over(q, blocks)
+        q.end()
+        self._lens_cache = (key, img)
+        return img
+
+    def _paint_lens(self, p: QPainter, blocks: list[Block]) -> None:
+        if self._lens_pos is None:
+            self._lens_follow()
+        r = self._lens_rect
+        if r.isEmpty():
+            return
+        layer = self._lens_layer(blocks)
+        p.save()
+        path = QPainterPath()
+        path.addEllipse(r)
+        p.setClipPath(path)
+        p.drawImage(QPointF(0, 0), layer)
+        p.restore()
+        # Тонкая рамка, чтобы было видно, где лупа, даже над пустым местом.
+        p.setPen(QPen(QColor(0, 0, 0, 110), 3))
+        p.drawEllipse(r)
+        p.setPen(QPen(QColor(255, 255, 255, 200), 1.5))
+        p.drawEllipse(r)
 
     def _paint_over(self, p: QPainter, blocks: list[Block]) -> None:
         bounds = self._bounds()

@@ -73,6 +73,16 @@ def window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
     return r.left, r.top, r.right, r.bottom
 
 
+def cursor_pos() -> tuple[int, int] | None:
+    """Где курсор мыши, в физических пикселях рабочего стола (для лупы). None не на Windows."""
+    if not IS_WIN:
+        return None
+    pt = wintypes.POINT()
+    if not user32.GetCursorPos(ctypes.byref(pt)):
+        return None
+    return pt.x, pt.y
+
+
 def visible_windows() -> list[tuple[int, int, int, int]]:
     """Рамки видимых окон других программ сверху вниз (как они лежат на экране), в физических пикселях.
     По ним перевод не вылезает за окно своего текста и не закрывает соседние окна. Пусто не на Windows."""

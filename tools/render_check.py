@@ -16,6 +16,7 @@ def main() -> None:
     ap.add_argument("images", nargs="+")
     ap.add_argument("--out", required=True)
     ap.add_argument("--subs", action="store_true")
+    ap.add_argument("--lens", help="показать лупу у точки x,y (режим «только в лупе»)")
     a = ap.parse_args()
 
     import numpy as np
@@ -44,6 +45,11 @@ def main() -> None:
         ov.resize(w, h)
         ov._origin, ov._dpr = (0, 0), 1.0
         ov.result = res
+        if a.lens:  # лупа у точки x,y
+            from PySide6.QtCore import QPointF
+            lx, ly = (float(v) for v in a.lens.split(","))
+            ov._cursor_local = lambda: QPointF(lx, ly)
+            ov.set_lens(True)
         pix = QPixmap.fromImage(QImage(img.data, w, h, 3 * w, QImage.Format_RGB888).copy())
         layer = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
         layer.fill(0)

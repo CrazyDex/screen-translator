@@ -22,7 +22,9 @@ HOTKEYS = [
     ("hk_toggle_auto", "Включить / выключить перевод", "Запускает или останавливает перевод."),
     ("hk_region", "Выбрать область", "Выделить мышью часть экрана, которую нужно переводить (например, окно диалога)."),
     ("hk_hide", "Спрятать / показать перевод", "Временно убрать перевод с экрана, не выключая программу."),
-    ("hk_display", "Поверх оригинала ↔ субтитры", "Переключить вид показа перевода."),
+    ("hk_display", "Сменить вид показа", "Переключить вид перевода по кругу: поверх оригинала → субтитры → только в лупе."),
+    ("hk_lens", "Лупа", "Показать или убрать лупу у курсора мыши: внутри неё виден перевод, снаружи — оригинал.\n"
+                        "Водите мышью, чтобы перевести нужное место."),
 ]
 
 
@@ -389,13 +391,16 @@ class SettingsWindow(QWidget):
         self.disp_subs = tip(QRadioButton("Субтитрами — переводы полосой внизу экрана"),
                              "Оригинал остаётся виден, перевод — отдельной полосой, как субтитры в кино.\n"
                              "Удобно для диалогов и событий.")
+        self.disp_lens = tip(QRadioButton("Только в лупе — перевод виден там, куда наведёте лупу"),
+                             "Перевод готовится в фоне и не мешает читать оригинал.\n"
+                             f"Лупа появляется у курсора по клавише {self.s.hk_lens} (или пока зажата клавиша удержания);\n"
+                             "внутри неё — русский текст на месте английского.")
         bg = QButtonGroup(w)
-        bg.addButton(self.disp_over)
-        bg.addButton(self.disp_subs)
-        (self.disp_over if self.s.display == "over" else self.disp_subs).setChecked(True)
-        self.disp_over.toggled.connect(lambda on: self._set("display", "over" if on else "subs"))
-        gl.addWidget(self.disp_over)
-        gl.addWidget(self.disp_subs)
+        for b, d in ((self.disp_over, "over"), (self.disp_subs, "subs"), (self.disp_lens, "lens")):
+            bg.addButton(b)
+            b.toggled.connect(lambda on, d=d: on and self._set("display", d))
+            gl.addWidget(b)
+        self._disp_buttons().setChecked(True)
         demo = tip(QPushButton("Показать пример на экране"), "Нарисовать пример перевода на 5 секунд, чтобы оценить вид")
         demo.clicked.connect(self.ctl.show_demo)
         gl.addWidget(demo, 0, Qt.AlignLeft)
@@ -444,6 +449,16 @@ class SettingsWindow(QWidget):
         self.subs_short.setChecked(self.s.subs_short_labels)
         self.subs_short.toggled.connect(lambda on: self._set("subs_short_labels", on))
         f.addRow(self.subs_short)
+        v.addWidget(g)
+
+        g = QGroupBox("Лупа")
+        f = QFormLayout(g)
+        self.lens_cm = tip(QSpinBox(), "Ширина лупы на экране; высота — вдвое меньше (текст идёт строками вширь)")
+        self.lens_cm.setRange(3, 30)
+        self.lens_cm.setSuffix(" см")
+        self.lens_cm.setValue(round(self.s.lens_cm))
+        self.lens_cm.valueChanged.connect(lambda val: self._set("lens_cm", float(val)))
+        f.addRow("Ширина лупы:", self.lens_cm)
         v.addWidget(g)
 
         g = QGroupBox("Дополнительно")
@@ -822,6 +837,9 @@ class SettingsWindow(QWidget):
         self._update_region_lbl()
         self._loading = False
 
+    def _disp_buttons(self) -> QRadioButton:
+        return {"subs": self.disp_subs, "lens": self.disp_lens}.get(self.s.display, self.disp_over)
+
     def reload_from_settings(self) -> None:
         """Настройки заменили целиком (сброс) — пересобрать окно проще всего."""
         self.s = self.ctl.settings
@@ -830,7 +848,8 @@ class SettingsWindow(QWidget):
         self.interval.setValue(round(self.s.interval_ms / 100))
         self.hide_s.setValue(self.s.manual_hide_s)
         self.on_start.setChecked(self.s.translate_on_start)
-        (self.disp_over if self.s.display == "over" else self.disp_subs).setChecked(True)
+        self._disp_buttons().setChecked(True)
+        self.lens_cm.setValue(round(self.s.lens_cm))
         self.font_scale.setValue(round(self.s.font_scale * 100))
         self.opacity.setValue(round(self.s.plate_opacity * 100))
         self.subs_pos.setCurrentIndex(0 if self.s.subs_position == "bottom" else 1)

@@ -261,7 +261,7 @@ def run_gui(args) -> int:
             self._apply_overlay_settings()
             self._hidden_for_capture = False
             self._manual_shown = False
-            self._holding = self._hold_shown = False
+            self._holding = self._hold_shown = self._hold_lens = False
             self._manual_timer = QTimer(self)
             self._manual_timer.setSingleShot(True)
             self._manual_timer.timeout.connect(self._manual_hide)
@@ -520,7 +520,8 @@ def run_gui(args) -> int:
             self.act_hide.setChecked(hidden)
 
         def toggle_display(self) -> None:
-            self.settings.display = "subs" if self.settings.display == "over" else "over"
+            order = ("over", "subs", "lens")
+            self.settings.display = order[(order.index(self.settings.display) + 1) % len(order)]
             self.apply_settings({"display"})
             if self.window:
                 self.window.reload_from_settings()
@@ -602,6 +603,7 @@ def run_gui(args) -> int:
             o.display, o.font_scale, o.plate_opacity = s.display, s.font_scale, s.plate_opacity
             o.subs_position, o.subs_font_size, o.subs_max_lines = s.subs_position, s.subs_font_size, s.subs_max_lines
             o.subs_short_labels = s.subs_short_labels
+            o.lens_cm = s.lens_cm
             o.set_exclude_capture(s.exclude_from_capture)
             o.update()
 
@@ -627,6 +629,7 @@ def run_gui(args) -> int:
             if "display" in keys:
                 self.act_disp_over.setChecked(s.display == "over")
                 self.act_disp_subs.setChecked(s.display == "subs")
+                self.act_disp_lens.setChecked(s.display == "lens")
             if any(k.startswith("hk_") for k in keys):
                 self._register_hotkeys()
                 self._update_tray_labels()
@@ -786,16 +789,35 @@ def run_gui(args) -> int:
         def _register_hotkeys(self) -> None:
             s = self.settings
             self.hotkeys.set({"translate": s.hk_translate, "toggle": s.hk_toggle_auto, "region": s.hk_region,
-                              "hide": s.hk_hide, "display": s.hk_display, "hold": s.hk_hold})
+                              "hide": s.hk_hide, "display": s.hk_display, "hold": s.hk_hold, "lens": s.hk_lens})
 
         def _on_hotkey(self, name: str) -> None:
             {"translate": self.translate_now, "toggle": self.toggle_running, "region": self.select_region,
-             "hide": self.toggle_hidden, "display": self.toggle_display,
+             "hide": self.toggle_hidden, "display": self.toggle_display, "lens": self.toggle_lens,
              "hold": self.hold_start, "hold_up": self.hold_end}.get(name, lambda: None)()
+
+        def toggle_lens(self) -> None:
+            self.set_lens(not self.overlay.lens_on)
+
+        def set_lens(self, on: bool) -> None:
+            """Лупа у курсора: внутри неё виден перевод. Если перевода ещё нет — переводим экран."""
+            if on:
+                self.overlay.set_user_hidden(False)
+                self.act_hide.setChecked(False)
+                if self.worker and not (self.running and self.settings.mode == "auto"):
+                    self._manual_timer.stop()
+                    self._manual_shown = True
+                    self._set_status("working", "Распознаю и перевожу…")
+                    self.worker.translate_now()
+            self.overlay.set_lens(on)
 
         def hold_start(self) -> None:
             """Клавиша удержания нажата: перевести экран и показывать перевод, пока её держат."""
             self._holding = True
+            if self.settings.display == "lens":  # в режиме «лупа» клавиша удержания показывает лупу
+                self._hold_lens = True
+                self.set_lens(True)
+                return
             if not self.worker:
                 return
             if self.running and self.settings.mode == "auto":
@@ -811,6 +833,10 @@ def run_gui(args) -> int:
 
         def hold_end(self) -> None:
             self._holding = False
+            if getattr(self, "_hold_lens", False):
+                self._hold_lens = False
+                self.overlay.set_lens(False)
+                return
             if self._hold_shown:
                 self._hold_shown = False
                 self._manual_hide()
@@ -854,11 +880,14 @@ def run_gui(args) -> int:
             g2 = QActionGroup(m)
             self.act_disp_over = disp.addAction("Поверх оригинала", lambda: self._set_display("over"))
             self.act_disp_subs = disp.addAction("Субтитрами", lambda: self._set_display("subs"))
-            for a in (self.act_disp_over, self.act_disp_subs):
+            self.act_disp_lens = disp.addAction("Только в лупе", lambda: self._set_display("lens"))
+            for a in (self.act_disp_over, self.act_disp_subs, self.act_disp_lens):
                 a.setCheckable(True)
                 g2.addAction(a)
             self.act_disp_over.setChecked(self.settings.display == "over")
             self.act_disp_subs.setChecked(self.settings.display == "subs")
+            self.act_disp_lens.setChecked(self.settings.display == "lens")
+            self.act_lens = m.addAction("Лупа", self.toggle_lens)
             self.act_region = m.addAction("Выбрать область…", self.select_region)
             m.addAction("Весь экран", self.whole_screen)
             m.addSeparator()
@@ -881,6 +910,7 @@ def run_gui(args) -> int:
             self.act_now.setText(f"Перевести сейчас\t{s.hk_translate}")
             self.act_hide.setText(f"Спрятать перевод\t{s.hk_hide}")
             self.act_region.setText(f"Выбрать область…\t{s.hk_region}")
+            self.act_lens.setText(f"Лупа\t{s.hk_lens}")
 
         def _set_mode(self, mode: str) -> None:
             self.settings.mode = mode

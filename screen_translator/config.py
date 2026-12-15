@@ -13,7 +13,7 @@ log = logging.getLogger(__name__)
 
 MODES = ("auto", "manual")
 AREAS = ("screen", "region")
-DISPLAYS = ("over", "subs")
+DISPLAYS = ("over", "subs", "lens")
 THEMES = ("system", "dark", "light")
 SUBS_POSITIONS = ("bottom", "top")
 GPU_CHOICES = ("auto", "on", "off")
@@ -44,7 +44,8 @@ class Settings:
     manual_hide_s: int = 0             # ручной режим: спрятать перевод через N секунд (0 — до следующего нажатия)
 
     # Как показывать
-    display: str = "over"              # over — поверх оригинала; subs — полосой субтитров
+    display: str = "over"              # over — поверх оригинала; subs — полосой субтитров; lens — только в лупе
+    lens_cm: float = 10.0              # ширина лупы в сантиметрах (высота — половина ширины)
     font_scale: float = 1.0
     plate_opacity: float = 1.0         # непрозрачность плашки под переводом (меньше 1 — сквозь неё виден оригинал)
     subs_position: str = "bottom"
@@ -59,6 +60,7 @@ class Settings:
     hk_region: str = "Ctrl+Alt+R"
     hk_hide: str = "Ctrl+Alt+H"
     hk_display: str = "Ctrl+Alt+M"
+    hk_lens: str = "Ctrl+Alt+L"        # показать / убрать лупу с переводом у курсора
     hk_hold: str = "CapsLock"          # перевод, пока клавиша зажата (одна клавиша; "" — выключено)
 
     # Перевод и словари
@@ -110,6 +112,7 @@ class Settings:
         self.plate_opacity = float(min(1.0, max(0.3, _num(self.plate_opacity, d.plate_opacity))))
         if abs(self.plate_opacity - 0.96) < 1e-6:  # старое значение по умолчанию: сквозь плашку просвечивал оригинал
             self.plate_opacity = 1.0
+        self.lens_cm = float(min(30.0, max(3.0, _num(self.lens_cm, d.lens_cm))))
         self.subs_font_size = int(min(60, max(10, _num(self.subs_font_size, d.subs_font_size))))
         self.subs_max_lines = int(min(20, max(1, _num(self.subs_max_lines, d.subs_max_lines))))
         self.monitor = int(max(1, _num(self.monitor, 1)))
@@ -126,7 +129,7 @@ class Settings:
         from screen_translator.ui.hotkeys import HOLD_KEYS
         if self.hk_hold not in HOLD_KEYS:
             self.hk_hold = d.hk_hold
-        for k in ("hk_translate", "hk_toggle_auto", "hk_region", "hk_hide", "hk_display"):
+        for k in ("hk_translate", "hk_toggle_auto", "hk_region", "hk_hide", "hk_display", "hk_lens"):
             if not isinstance(getattr(self, k), str):
                 setattr(self, k, getattr(d, k))
         return self
