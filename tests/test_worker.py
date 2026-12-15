@@ -197,3 +197,31 @@ def test_playing_video_is_translated_without_waiting_for_a_still_picture():
     finally:
         w.stop()
         w.join(3)
+
+
+def test_playing_video_recognizes_only_the_subtitle_band():
+    """Во весь экран идёт ролик: после первого кадра распознаём только полосу, где был субтитр."""
+    class VideoGrabber(FakeGrabber):
+        def grab(self, monitor, region=None):
+            self.img[0:200, 0:300] = np.random.randint(0, 255, (200, 300, 3), np.uint8)
+            return super().grab(monitor, region)
+
+    class SubEngine(FakeEngine):
+        def process(self, frame, min_score=0.6, crops=None, keep=()):
+            self.calls += 1
+            self.crops.append(crops)
+            b = Block([Line("Subtitle line here", (60, 160, 240, 180))], "Строка субтитра")
+            return Result([b], frame.monitor, (0, 0, 300, 200), 1, 1)
+
+    g, e, res, st = VideoGrabber(), SubEngine(), [], []
+    w = make(g, e, res, st)
+    try:
+        w.set_auto(True)
+        assert wait(lambda: e.calls >= 8, 10)
+        bands = [c for c in e.crops if c and len(c) == 1 and c[0][3] - c[0][1] < 100]
+        assert bands, e.crops
+        assert all(c[0][1] >= 100 for c in bands)  # полоса — внизу кадра, где был субтитр
+        assert any(c is None or c[0][3] - c[0][1] > 150 for c in e.crops[3:]), "иногда — всё видео целиком"
+    finally:
+        w.stop()
+        w.join(3)

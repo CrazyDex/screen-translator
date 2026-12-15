@@ -88,6 +88,14 @@ class Worker(threading.Thread):
         # Лупа: (x0, y0, x1, y1) на экране или None. Пока она включена, распознаём только место под ней —
         # кусок в несколько раз меньше экрана, и субтитры видео успевают перевестись, пока они видны.
         self.focus: Callable[[], tuple | None] | None = None
+        # Идёт видео (картинка меняется каждый кадр): где оно на экране и полоса субтитров в нём. Пока полоса
+        # известна, распознаём только её — строка переводится за доли секунды, а не за время всего кадра.
+        self._moving = False
+        self._video = None
+        self._band = None
+        self._band_steps = 0     # шагов по одной полосе подряд (раз в несколько шагов смотрим всё видео)
+        self._band_misses = 0    # шагов подряд, когда в полосе не нашлось текста
+        self._band_scan = True   # этот шаг распознаёт всё видео, а не полосу
         self._seen: list[tuple] = []  # (рамка экрана, миниатюра, область): что уже распознано и с какой картинки
 
     # --- команды из интерфейса ---
@@ -525,6 +533,7 @@ class Worker(threading.Thread):
             self._refine_blocks = []
         self._calm = 0
         self._skip_recall = False
+        self._moving = moving
         self.busy = True
         try:
             self._process(frame, thumb, area, grabber)
@@ -544,6 +553,65 @@ class Worker(threading.Thread):
             with self._shown_lock:
                 self._retranslate = True
             self._skip_recall = True
+
+    # --- видео: только полоса субтитров ---
+    def _video_plan(self, plan, area, frame):
+        """Идёт видео: вместо всего видео (или экрана) распознаём полосу, где были субтитры. Раз в несколько
+        шагов и когда полоса пустеет, смотрим всё видео целиком — вдруг текст появился в другом месте."""
+        if not self._moving:
+            self._video = self._band = None
+            self._band_steps = self._band_misses = 0
+            self._band_scan = True
+            return plan
+        fl, ft = frame.left, frame.top
+        w, h = area[2], area[3]
+        crops = list(plan[0]) if plan else []
+        big = max(crops, key=lambda c: (c[2] - c[0]) * (c[3] - c[1])) if crops else (0, 0, w, h)
+        vid = (big[0] + fl, big[1] + ft, big[2] + fl, big[3] + ft)
+        band = self._band
+        self._video = vid
+        inside = band is not None and vid[0] <= band[0] + 8 and vid[1] <= band[1] + 8 \
+            and vid[2] >= band[2] - 8 and vid[3] >= band[3] - 8
+        if not inside or self._band_steps >= 5:
+            self._band_steps = 0
+            self._band_scan = True
+            return plan
+        self._band_steps += 1
+        self._band_scan = False
+        others = [c for c in crops if c is not big]
+        keep = list(plan[1]) if plan else []
+        with self._shown_lock:
+            base = self._base_result
+            if base is not None and self._base_area == area:
+                ids = {id(b) for b in keep}
+                for b in base.blocks:  # текст на самом видео вне полосы (слайд, надпись) остаётся как был
+                    x0, y0, x1, y1 = b.box
+                    if id(b) not in ids and vid[0] <= x0 and vid[1] <= y0 and x1 <= vid[2] and y1 <= vid[3] \
+                            and not (y0 < band[3] and y1 > band[1]):
+                        keep.append(b)
+        bc = (band[0] - fl, band[1] - ft, band[2] - fl, band[3] - ft)
+        return [bc] + others, keep, list(plan[2]) if plan else []
+
+    def _learn_band(self, res) -> None:
+        if not self._moving or self._video is None:
+            return
+        v = self._video
+        vh = v[3] - v[1]
+        subs = [b for b in res.blocks if v[0] <= b.box[0] and b.box[2] <= v[2] and b.box[3] <= v[3] + 2
+                and b.box[1] >= v[1] + 0.55 * vh]
+        if subs:
+            y0, y1 = min(b.box[1] for b in subs), max(b.box[3] for b in subs)
+            pad = max(40, (y1 - y0) * 0.8)
+            band = (int(v[0]), int(max(v[1], y0 - pad)), int(v[2]), int(min(v[3], y1 + pad)))
+            if band != self._band:
+                log.debug("полоса субтитров: %s", band)
+            self._band = band
+            self._band_misses = 0
+        elif not self._band_scan:
+            self._band_misses += 1
+            if self._band_misses >= 2:
+                self._band = None  # субтитров нет — следующим шагом смотрим всё видео
+                self._band_misses = 0
 
     # --- лупа ---
     def _focus_raw(self):
@@ -651,6 +719,7 @@ class Worker(threading.Thread):
             seen = ex
         else:
             seen = (area[0], area[1], area[0] + area[2], area[1] + area[3])
+            plan = self._video_plan(plan, area, frame)
         self._seen = self._seen[-11:] + [(seen, thumb, area)]
         if plan is not None:
             crops, keep, holes = plan
@@ -659,6 +728,8 @@ class Worker(threading.Thread):
             log.debug("распознаны куски %s, оставлено абзацев %d", crops, len(keep))
         else:
             res = self.engine.process(frame, self.spec.min_score)
+        if lens is None:
+            self._learn_band(res)
         gray = small_gray(frame.bgr)
         self._refine_frame = (thumb, gray, area)  # кадр, который сейчас уточняет ИИ
         if time.monotonic() - self._saved_at > 300:  # память переводов — на диск раз в 5 минут
