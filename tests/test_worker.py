@@ -133,4 +133,22 @@ def test_watcher_drops_stale_plates_while_recognizing():
         assert e.crops[-1] is not None, "сменился один угол — распознаётся только он"
     finally:
         w.stop()
-        w.join(3)
+        w.join(3)
+
+def test_change_away_from_text_does_not_interrupt_ai():
+    import numpy as np
+
+    from screen_translator.core.engine import Block, Line
+    from screen_translator.core.worker import Worker
+
+    old = np.full((50, 80), 200, np.int16)  # миниатюра 800x500: клетка = 10 px
+    blocks = [Block([Line("Some text here", (100, 100, 400, 140))], "текст")]
+    area = (0, 0, 800, 500)
+    spinner = old.copy()
+    spinner[0:3, 70:73] = 20  # значок вкладки мигает в углу
+    assert not Worker._touches_text(blocks, area, old, spinner)
+    popup = old.copy()
+    popup[9:15, 20:45] = 255  # подсказка легла на абзац
+    assert Worker._touches_text(blocks, area, old, popup)
+    page = np.full((50, 80), 30, np.int16)  # другая страница
+    assert Worker._touches_text([], area, old, page)

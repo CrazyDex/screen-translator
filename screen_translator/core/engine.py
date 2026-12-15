@@ -60,19 +60,38 @@ class Engine:
         это абзацы в координатах рабочего стола, которые не задевают куски."""
         t0 = time.perf_counter()
         if crops is not None:
-            lines = []
+            lines, done = [], []
+            H, W = frame.bgr.shape[:2]
             for x0, y0, x1, y1 in crops:
-                part = self.ocr(np.ascontiguousarray(frame.bgr[y0:y1, x0:x1]), min_score=min_score)
-                H, W = frame.bgr.shape[:2]
-                for ln in part:
+                # Строка, обрезанная краем куска, значит, что кусок прошёл по тексту (например, закрылось
+                # окно, под которым был абзац). Расширяем кусок в ту сторону и распознаём ещё раз.
+                for _ in range(3):
+                    part = self.ocr(np.ascontiguousarray(frame.bgr[y0:y1, x0:x1]), min_score=min_score)
+                    good, cut = [], set()
+                    for ln in part:
+                        a, b, c, d = ln.box
+                        sides = {s for s, hit in (("l", a <= 2 and x0 > 0), ("t", b <= 2 and y0 > 0),
+                                                  ("r", c >= x1 - x0 - 2 and x1 < W),
+                                                  ("b", d >= y1 - y0 - 2 and y1 < H)) if hit}
+                        if sides:
+                            # хвостик строки у края (текст рядом с подсказкой) не расширяет кусок
+                            if c - a > 150:
+                                cut |= sides
+                        else:
+                            good.append(ln)
+                    if not cut:
+                        break
+                    x0, x1 = max(0, x0 - 400) if "l" in cut else x0, min(W, x1 + 400) if "r" in cut else x1
+                    y0, y1 = max(0, y0 - 60) if "t" in cut else y0, min(H, y1 + 60) if "b" in cut else y1
+                for ln in good:
                     a, b, c, d = ln.box
-                    # строка, обрезанная краем куска, — кусок текста под всплывшим окном: не переводим
-                    if (a <= 2 and x0 > 0) or (b <= 2 and y0 > 0) or (c >= x1 - x0 - 2 and x1 < W) \
-                            or (d >= y1 - y0 - 2 and y1 < H):
-                        continue
                     ln.box = (a + x0, b + y0, c + x0, d + y0)
                     lines.append(ln)
+                done.append((x0 + frame.left, y0 + frame.top, x1 + frame.left, y1 + frame.top))
             lines.sort(key=lambda ln: (ln.box[1], ln.box[0]))
+            # готовые абзацы, на которые наехал расширенный кусок, распознаны заново — старые убираем
+            keep = [k for k in keep if not any(k.box[0] < r[2] and k.box[2] > r[0] and k.box[1] < r[3]
+                                                and k.box[3] > r[1] for r in done)]
         else:
             lines = self.ocr(frame.bgr, min_score=min_score)
         t1 = time.perf_counter()

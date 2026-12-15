@@ -379,3 +379,25 @@ def test_keys_migration(tmp_path):
     assert p2["keys_v"] == 2
     s = config.Settings(hk_lens="F8", hk_hold="F8").normalized()
     assert s.hk_hold != s.hk_lens
+
+
+def test_slow_ai_does_not_hold_up_new_screen():
+    """ИИ думает над абзацем долго; всплыла подсказка — ожидание бросаем сразу, а не через 30 секунд."""
+    import threading
+
+    class SlowLlm(FakeLlm):
+        def translate(self, text):
+            time.sleep(3)
+            return "перевод ИИ"
+
+    llm = SlowLlm()
+    w = Worker(lambda: RefineEngine(llm), CaptureSpec(interval_ms=300), on_result=lambda r, k: None,
+               on_status=lambda c, t: None, make_grabber=FakeGrabber)
+    w.engine = RefineEngine(llm)
+    w._running = True
+    w.auto = False
+    res = w.engine.process(type("F", (), {"monitor": None})())
+    threading.Timer(0.2, lambda: setattr(w, "_screen_changed", True)).start()
+    t0 = time.monotonic()
+    assert w._refine(res, None) is None
+    assert time.monotonic() - t0 < 1.5

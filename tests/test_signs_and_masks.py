@@ -115,3 +115,35 @@ def test_plan_crop_restores_hidden_paragraph():
     assert holes == []
     x0, y0, x1, y1 = crops[0]
     assert x0 <= 100 and y0 <= 280 and x1 >= 1000 and y1 >= 600
+
+
+def test_crop_through_text_is_widened():
+    """Кусок прошёл по середине строк (закрылось окно, под которым был абзац) — строки не теряются."""
+    import numpy as np
+
+    from screen_translator.core.capture import Frame, Monitor
+    from screen_translator.core.engine import Block, Engine, Line
+
+    img = np.full((400, 1000, 3), 255, np.uint8)
+    img[100:120, 100:800] = 0  # строка текста
+    seen = []
+
+    def fake_ocr(part, min_score=0.6):
+        seen.append(part.shape[1])
+        ys, xs = np.where(part[:, :, 0] < 50)
+        if not len(xs):
+            return []
+        return [Line("A long line of text here", (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1))]
+
+    eng = Engine.__new__(Engine)
+    eng.ocr = fake_ocr
+    eng.llm = None
+    eng.translator = type("T", (), {"translate": lambda self, xs: ["перевод"] * len(xs)})()
+    frame = Frame(img, 0, 0, Monitor(1, 0, 0, 1000, 400))
+    old = Block([Line("old", (90, 300, 200, 320))], "старый")
+    hit = Block([Line("fragment", (100, 100, 300, 120))], "кусок")
+    res = eng.process(frame, crops=[(300, 50, 700, 200)], keep=[old, hit])
+    boxes = [b.box for b in res.blocks]
+    assert (100, 100, 800, 120) in boxes  # строка целиком, после расширения куска
+    assert old.box in boxes and hit.box not in boxes  # старый кусок строки заменён
+    assert len(seen) == 2

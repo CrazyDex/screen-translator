@@ -15,7 +15,7 @@ import traceback
 from dataclasses import dataclass
 from typing import Callable
 
-from screen_translator.core.capture import changed, looks_black, thumbnail
+from screen_translator.core.capture import changed, changed_cells, looks_black, thumbnail
 from screen_translator.core.engine import Engine, Result, plan_crop, shift_blocks, small_gray, stale_blocks
 
 log = logging.getLogger(__name__)
@@ -70,8 +70,10 @@ class Worker(threading.Thread):
         self.watch_s = 0.3
         self._shown_lock = threading.RLock()  # _last_* меняют основной поток и сторож
         self._screen_changed = False  # сторож увидел новую картинку, пока шло распознавание или ИИ
+        self._refine_blocks: list = []  # абзацы, которые сейчас переводит ИИ
         self._retranslate = False     # перевести экран заново, даже если миниатюра не менялась
         self._base_thumb = None       # миниатюра кадра, распознанного последним (для частичного распознавания)
+        self._base_result = None      # его перевод — до подгонок сторожа (убранные плашки в нём есть)
         self._base_area = None
         self._refine_frame = None     # (миниатюра, серый кадр, область) кадра, который уточняет ИИ
         self._watch_seen = None       # (миниатюра, серый кадр, область) — что видел сторож последним
@@ -173,6 +175,7 @@ class Worker(threading.Thread):
         if llm is None or not res.pending:
             return res
         blocks = list(res.blocks)
+        self._refine_blocks = blocks
         checked = started = time.monotonic()
         shown_early = False
         for i in res.pending:
@@ -183,11 +186,13 @@ class Worker(threading.Thread):
             if self.auto and time.monotonic() - checked > self.spec.interval_ms / 1000:
                 checked = time.monotonic()
                 ref = self._refine_frame[0] if self._refine_frame else self._last_thumb
-                if changed(ref, thumbnail(self._grab(grabber).bgr)):
-                    return None  # экран сменился — сначала новый кадр
+                if self._touches_text(blocks, res.area, ref, thumbnail(self._grab(grabber).bgr)):
+                    return None  # текст на экране сменился — сначала новый кадр
             b = blocks[i]
             try:
-                t = llm.translate(b.text)
+                t = self._ask_llm(llm, b.text)
+                if t is _GAVE_UP:
+                    return None  # картинка сменилась, пока ИИ думал, — сначала переводим новый экран
                 self._llm_errors = 0
             except Exception as e:
                 log.error("ИИ-переводчик ответил ошибкой:\n%s", traceback.format_exc())
@@ -225,6 +230,27 @@ class Worker(threading.Thread):
         if shown_early:
             final.shown = True  # уже показан по частям — второй раз целиком не нужен
         return final
+
+    def _ask_llm(self, llm, text: str):
+        """Один абзац ИИ на слабой видеокарте думает до 30 секунд. Ждём ответ, но бросаем ожидание, как только
+        сменилась картинка или пришла команда: быстрый перевод новой подсказки не должен ждать ИИ. Брошенный
+        ответ всё равно доходит и попадает в память ИИ — при следующем показе этого текста он возьмётся оттуда."""
+        box: dict = {}
+
+        def job():
+            try:
+                box["t"] = llm.translate(text)
+            except Exception as e:  # noqa: BLE001
+                box["e"] = e
+        th = threading.Thread(target=job, name="llm-ask", daemon=True)
+        th.start()
+        while th.is_alive():
+            th.join(0.1)
+            if th.is_alive() and (self._screen_changed or not self._running or not self._q.empty()):
+                return _GAVE_UP
+        if "e" in box:
+            raise box["e"]
+        return box.get("t", "")
 
     def _restart_llm(self, llm, err) -> None:
         """ИИ-переводчик упал или завис: остановить и запустить заново (не больше 3 раз за сеанс)."""
@@ -328,8 +354,14 @@ class Worker(threading.Thread):
             if not changed(last_thumb, thumb):
                 return
             self._watch_seen = (thumb, small_gray(frame.bgr), area)
-            self._screen_changed = True
             self._retranslate = True
+            # Мигающий значок, часы, анимация в стороне от текста не должны прерывать ИИ: иначе на живом
+            # экране (вкладки браузера, игра) он не успевает перевести ничего. Прерываем, только если
+            # сменилась картинка под переводимыми абзацами.
+            rb, rf = self._refine_blocks, self._refine_frame
+            if self._touches_text(res.blocks if res else [], area, last_thumb, thumb) or (
+                    rb and rf and rf[2] == area and self._touches_text(rb, area, rf[0], thumb)):
+                self._screen_changed = True
             mem = self._recall(thumb, area)
             if mem is not None:  # экран стал как был (подсказка закрылась) — сразу его перевод
                 log.debug("сторож: экран как раньше, перевод из памяти (%d абзацев)", len(mem[3].blocks))
@@ -346,6 +378,15 @@ class Worker(threading.Thread):
                 log.debug("сторож: экран сменился, осталось абзацев %d из %d", len(new.blocks), len(res.blocks))
                 self._last_result = new
                 self.on_result(new, "partial")
+
+    @staticmethod
+    def _touches_text(blocks, area, old_thumb, thumb) -> bool:
+        """Сменилась картинка под абзацами или почти весь экран (другая страница, прокрутка)."""
+        if old_thumb is None or thumb is None or old_thumb.shape != thumb.shape:
+            return True
+        if float(changed_cells(old_thumb, thumb).mean()) > 0.3:
+            return True
+        return bool(blocks) and bool(stale_blocks(blocks, area, old_thumb, thumb))
 
     @staticmethod
     def _follow(res: Result, area, old_thumb, thumb, old_gray, gray) -> Result | None:
@@ -413,9 +454,10 @@ class Worker(threading.Thread):
                         log.debug("экран сменился, осталось абзацев %d из %d", len(new.blocks), len(res0.blocks))
                         self._last_result = new
                         self.on_result(new, "partial")
-            # Ждём, пока картинка устоится (анимация, прокрутка): переснимаем через 150 мс.
+            # Ждём, пока картинка устоится (анимация, прокрутка, подсказка, которая всплывает с задержкой
+            # после наведения): переснимаем через 350 мс. Иначе секунды распознавания уйдут на кадр без неё.
             if unstable < 3:
-                time.sleep(0.15)
+                time.sleep(0.35)
                 frame2 = self._grab(grabber)
                 thumb2 = thumbnail(frame2.bgr)
                 if changed(thumb, thumb2):
@@ -427,7 +469,7 @@ class Worker(threading.Thread):
                 log.debug("экран как раньше, перевод из памяти (%d абзацев)", len(mem[3].blocks))
                 with self._shown_lock:
                     self._last_thumb, self._last_gray, self._last_area, self._last_result = mem[0], mem[1], area, mem[3]
-                    self._base_thumb, self._base_area = mem[0], area
+                    self._base_thumb, self._base_area, self._base_result = mem[0], area, mem[3]
                     self._retranslate = False
                 self.on_result(mem[3], "full")
                 return 0
@@ -435,6 +477,7 @@ class Worker(threading.Thread):
             self._screen_changed = False
             self._retranslate = False
             self._watch_seen = None
+            self._refine_blocks = []
         self.busy = True
         try:
             return self._process(frame, thumb, area, grabber)
@@ -457,7 +500,7 @@ class Worker(threading.Thread):
         """Готовый перевод кадра стал виден на экране: запомнить его. Если, пока шло распознавание,
         сторож увидел новую картинку, сразу подогнать перевод к ней (и перевести её следующим шагом)."""
         with self._shown_lock:
-            self._base_thumb, self._base_area = thumb, area
+            self._base_thumb, self._base_area, self._base_result = thumb, area, res
             seen = self._watch_seen if self._screen_changed else None
             if seen is not None and seen[2] == area:
                 new = self._follow(res, area, thumb, seen[0], gray, seen[1])
@@ -482,11 +525,12 @@ class Worker(threading.Thread):
         # перевод оставляем: целый экран распознаётся секунды, а кусок — доли секунды.
         plan = None
         with self._shown_lock:
-            shown = self._last_result
-            if self._base_thumb is not None and self._base_area == area and shown is not None:
+            # Сравниваем с последним распознанным кадром и берём его перевод целиком: плашки, которые
+            # сторож убирал (их закрывала подсказка), вернутся, если под ними снова та же картинка.
+            base = self._base_result
+            if self._base_thumb is not None and self._base_area == area and base is not None:
                 try:
-                    plan = plan_crop(shown.blocks, area, self._base_thumb, thumb, holes=shown.holes,
-                                     hidden=shown.hidden)
+                    plan = plan_crop(base.blocks, area, self._base_thumb, thumb, holes=base.holes)
                 except Exception as e:  # noqa: BLE001
                     log.debug("частичное распознавание: %s", e)
         if plan is not None:
@@ -524,6 +568,9 @@ class Worker(threading.Thread):
                 self._llm_saved_at = time.monotonic()
                 self.engine.llm.save_cache()
         return 0
+
+
+_GAVE_UP = object()  # ответ ИИ больше не нужен: экран сменился
 
 
 def mask_rects(frame, rects) -> None:
