@@ -160,7 +160,7 @@ def load(path: Path | None = None) -> Settings:
     if not path.exists():
         return Settings()
     try:
-        raw = json.loads(path.read_text("utf-8"))
+        raw = json.loads(path.read_text("utf-8-sig"))  # Блокнот и PowerShell сохраняют с меткой BOM
         if not isinstance(raw, dict):
             raise ValueError("не объект")
     except (OSError, ValueError) as e:

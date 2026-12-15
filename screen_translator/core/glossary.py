@@ -114,6 +114,7 @@ class Glossary:
     def __init__(self, files: list[GlossaryFile] | None = None):
         self.files = list(files or [])
         self.exact: dict[str, str] = {}
+        self.exact_punct: dict[str, str] = {}  # «attack!» — надпись с «!»/«?» целиком
         inline: dict[str, tuple[str, str]] = {}
         inline_cs: dict[str, str] = {}
         rewrite: dict[str, str] = {}
@@ -123,7 +124,12 @@ class Glossary:
         for f in self.files:
             skip = {norm(x) for x in f.exact_only}
             for k, v in f.terms.items():
-                self.exact[norm(k)] = v
+                if k.rstrip()[-1:] in "!?":
+                    # «Attack!» (кнопка) не должна перекрывать «Attack» (характеристика): norm() их склеивает.
+                    self.exact.setdefault(norm(k), v)
+                    self.exact_punct[" ".join(k.split()).casefold()] = v
+                else:
+                    self.exact[norm(k)] = v
                 if f.inline_phrases and len(k.split()) >= 2 and norm(k) not in skip:
                     inline[norm(k)] = (k, v)
             for k, v in f.inline.items():
@@ -167,6 +173,8 @@ class Glossary:
     # 1. Надпись целиком
     def lookup(self, text: str) -> str | None:
         t = " ".join(text.split())
+        if t.casefold() in self.exact_punct:
+            return match_case(t, self.exact_punct[t.casefold()])
         hit = self.exact.get(norm(t))
         if hit is not None:
             end = t[-1:]
@@ -270,6 +278,26 @@ class Glossary:
                 if cap != wrong:
                     translation = re.sub(rf"(?<!\w){re.escape(cap)}(?!\w)", cap_r, translation)
         return translation
+
+
+# Число со знаком: в начале или после пробела/скобки/двоеточия, знак вплотную к цифре («+15», «-10%», «±2»).
+# «25-40» и «3 - 5» (диапазоны) сюда не попадают.
+_SIGNED = re.compile(r"(?:^|(?<=[\s(\[:]))([+\-−±])(\d+(?:[.,]\d+)?%?)(?![\d])")
+
+
+def keep_signs(src: str, dst: str) -> str:
+    """«Attack +15» → «Атака +15», а не «Атака 15»: переводчик (особенно ИИ) теряет знак у чисел.
+    Если в переводе есть то же число без знака — возвращаем знак, как в оригинале."""
+    if not dst:
+        return dst
+    for sign, num in _SIGNED.findall(src):
+        digits = re.escape(num.rstrip("%"))
+        if re.search(rf"[+\-−–±]\s?{digits}(?![\d])", dst):
+            continue  # знак на месте (возможно, «−» вместо «-» — это не ошибка)
+        m = re.search(rf"(?<![\w+\-−–±.,]){digits}(?![\d.,]\d)(?!\d)", dst)
+        if m:
+            dst = dst[:m.start()] + sign + dst[m.start():]
+    return dst
 
 
 def _term_pattern(term: str) -> str:

@@ -275,6 +275,27 @@ def run_gui(args) -> int:
             self._own_timer = QTimer(self)
             self._own_timer.timeout.connect(self._update_own_rects)
             self._own_timer.start(200)
+            snap = os.environ.get("ST_OVERLAY_SNAPSHOT")
+            if snap:
+                # Для проверки на живом экране: окно перевода исключено из снимков экрана, поэтому
+                # раз в секунду сохраняем его картинку (с прозрачностью) — её накладывают на скриншот.
+                def _snapshot():
+                    try:
+                        img = self.overlay.grab().toImage()
+                        if not self.overlay.isVisible():
+                            img.fill(0)  # окно скрыто — на скриншоте не должно остаться старого перевода
+                        img.save(snap + ".tmp.png")
+                        os.replace(snap + ".tmp.png", snap)
+                        res = self.overlay.result
+                        blocks = [{"en": b.text, "ru": b.translation, "box": [round(v) for v in b.box],
+                                   "lines": len(b.lines)} for b in (res.blocks if res else [])]
+                        Path(snap + ".json").write_text(json.dumps({"own": self._own_rects, "blocks": blocks},
+                                                                   ensure_ascii=False, indent=1), "utf-8")
+                    except Exception as e:  # файл как раз читают — пропустим секунду
+                        log.debug("снимок окна перевода: %s", e)
+                self._snap_timer = QTimer(self)
+                self._snap_timer.timeout.connect(_snapshot)
+                self._snap_timer.start(1000)
             self._fg_last = None
             self._fg_timer = QTimer(self)
             self._fg_timer.timeout.connect(self._log_foreground)
@@ -331,7 +352,11 @@ def run_gui(args) -> int:
                 if r is None:
                     g, k = w.frameGeometry(), w.devicePixelRatioF()
                     r = (int(g.left() * k), int(g.top() * k), int((g.right() + 1) * k), int((g.bottom() + 1) * k))
-                rects.append(r)
+                    rects.append(r)
+                else:
+                    # Только видимая часть: окно настроек позади браузера или игры не вырезает дыру
+                    # в распознавании (абзацы читались узкой полоской слева) и в переводе.
+                    rects += winutil.uncovered_parts(int(w.winId()), r)
             wins = winutil.visible_windows() if winutil.IS_WIN else []
             if rects != self._own_rects or wins != self.overlay.windows:
                 self.overlay.own_rects = list(rects)

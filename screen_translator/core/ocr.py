@@ -27,7 +27,7 @@ class Ocr:
         from rapidocr import RapidOCR
 
         threads = threads or default_threads()
-        base = {
+        self._base = base = {
             "Global.use_cls": False,          # в играх текст горизонтальный — поворот не проверяем (быстрее)
             "Global.log_level": "warning",
             "EngineConfig.onnxruntime.intra_op_num_threads": threads,
@@ -49,15 +49,27 @@ class Ocr:
         # кириллицы и читает русский текст как латинскую абракадабру («Включите режим» → «Bκote pexk»),
         # которую потом пытается перевести. Подозрительные строки перечитываем этой моделью и выбрасываем русские.
         self._ru_rec = None
+        self._ru_seen: dict[str, bool] = {}  # текст строки → русская ли (проверка дорогая, ответ запоминаем)
+        self._load_ru(self.device == "gpu")
+
+    def _load_ru(self, dml: bool) -> None:
+        from rapidocr import RapidOCR
         try:
             from rapidocr.utils.typings import LangRec, ModelType, OCRVersion
-            params = {**base, "Rec.lang_type": LangRec.ESLAV, "Rec.ocr_version": OCRVersion.PPOCRV5,
+            params = {**self._base, "Rec.lang_type": LangRec.ESLAV, "Rec.ocr_version": OCRVersion.PPOCRV5,
                       "Rec.model_type": ModelType.MOBILE}
-            if self.device == "gpu":
+            if dml:
                 params["EngineConfig.onnxruntime.use_dml"] = True
             self._ru_rec = RapidOCR(params=params)._load_rec_model()
         except Exception as e:
+            self._ru_rec = None
             log.warning("Модель для русского текста не загрузилась (%s): русские строки отсеиваю по буквам", e)
+
+    def _to_cpu(self) -> None:
+        from rapidocr import RapidOCR
+        self.engine = RapidOCR(params=self._base)
+        self.device = "cpu"
+        self._load_ru(False)
 
     def __call__(self, bgr: np.ndarray, min_score: float = 0.0) -> list[Line]:
         """Кадр BGR (как в OpenCV) → строки текста с рамками в координатах кадра."""
@@ -68,6 +80,15 @@ class Ocr:
             words = getattr(r, "word_results", None)
         except TypeError:  # старая RapidOCR без рамок слов
             r, words = self.engine(bgr), None
+        except Exception as e:
+            if self.device != "gpu":
+                raise
+            # Видеокарта «отвалилась» (кончилась память под игру, сброс драйвера): DirectML после этого
+            # ломается насовсем, и раньше каждый кадр падал с ошибкой до перезапуска программы.
+            log.warning("Распознавание на видеокарте сломалось (%s), перехожу на процессор", str(e)[-300:])
+            self._to_cpu()
+            r = self.engine(bgr, return_word_box=True)
+            words = getattr(r, "word_results", None)
         if r.txts is None or r.boxes is None:
             return []
         scores = r.scores if r.scores is not None else [1.0] * len(r.txts)
@@ -84,13 +105,18 @@ class Ocr:
 
     def _drop_russian(self, bgr: np.ndarray, lines: list[Line]) -> list[Line]:
         """Убрать строки, которые на самом деле написаны по-русски (справка, рабочий стол, русские игры)."""
+        # Перечитываем только сомнительные строки (русские буквы, похожие на латинские, — «в поиске» →
+        # «B noe» — дают уверенность ниже 0,97), не больше RU_CHECK_MAX за кадр, и запоминаем ответ по тексту.
+        # Раньше на видеокарте перечитывались все строки: на GTX 1050 это 12–22 с на кадр с Википедией.
+        bad = {i for i, ln in enumerate(lines) if self._ru_seen.get(ln.text) is True}
         check = [i for i, ln in enumerate(lines)
-                 if LATIN2.search(ln.text) and (self.device == "gpu" or suspicious(ln))]
+                 if ln.text not in self._ru_seen and LATIN2.search(ln.text)
+                 and (suspicious(ln) or ln.score < 0.97)]
+        check = sorted(check, key=lambda i: lines[i].score)[:RU_CHECK_MAX]
         if not check:
-            return lines
-        bad = set()
+            return [ln for i, ln in enumerate(lines) if i not in bad] if bad else lines
         if self._ru_rec is None:
-            bad = {i for i in check if NON_ASCII_LETTER.search(lines[i].text)}
+            bad |= {i for i in check if NON_ASCII_LETTER.search(lines[i].text)}
         else:
             from rapidocr.ch_ppocr_rec.typings import TextRecInput
             h, w = bgr.shape[:2]
@@ -100,18 +126,23 @@ class Ocr:
                 crops.append(bgr[max(0, int(y0)):min(h, int(y1) + 1), max(0, int(x0)):min(w, int(x1) + 1)])
             try:
                 res = self._ru_rec(TextRecInput(img=crops))
+                if len(self._ru_seen) > 5000:
+                    self._ru_seen.clear()
                 for i, txt in zip(check, res.txts or ()):
-                    if is_russian(txt):
+                    ru = is_russian(txt)
+                    self._ru_seen[lines[i].text] = ru
+                    if ru:
                         bad.add(i)
             except Exception as e:
                 log.debug("проверка русского текста: %s", e)
-                bad = {i for i in check if NON_ASCII_LETTER.search(lines[i].text)}
+                bad |= {i for i in check if NON_ASCII_LETTER.search(lines[i].text)}
         if bad:
             log.debug("пропущены русские строки: %s", [lines[i].text for i in sorted(bad)])
         return [ln for i, ln in enumerate(lines) if i not in bad]
 
 
 _WORD = re.compile(r"[^\W\d_]{3,}")
+RU_CHECK_MAX = 24
 LATIN2 = re.compile(r"[A-Za-z].*[A-Za-z]")
 NON_ASCII_LETTER = re.compile(r"[^\W\d_A-Za-z]")
 CYR = re.compile(r"[\u0400-\u04FF]")

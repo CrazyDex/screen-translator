@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Callable
 
 from screen_translator import paths
+from screen_translator.core.glossary import keep_signs
 
 log = logging.getLogger(__name__)
 
@@ -429,6 +430,7 @@ class LlmTranslator:
             return None
         if self.glossary:
             out = self.glossary.fix(out)
+        out = keep_signs(text, out)
         self.cache[key] = out
         self._dirty = True
         return out

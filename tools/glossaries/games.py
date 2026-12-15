@@ -13,7 +13,7 @@ terms = {
     "Amulet": "Амулет", "Antidote": "Противоядие", "Apprentice": "Подмастерье", "Arena": "Арена",
     "Arming Sword": "Рыцарский меч", "Armor Damage": "Урон броне", "Armor Penetration": "Пробитие брони",
     "Armor Set": "Комплект брони", "Armorer": "Бронник", "Army": "Армия", "Arrows": "Стрелы", "Assassin": "Убийца",
-    "Assault": "Натиск", "Attack Speed": "Скорость атаки", "Attack!": "Атаковать!", "Auto Retreat": "Отступить всем",
+    "Assault": "Натиск", "Attack": "Атака", "Attack Speed": "Скорость атаки", "Attack!": "Атаковать!", "Auto Retreat": "Отступить всем",
     "Axe": "Топор", "Background": "Происхождение", "Bag": "Сумка", "Bags": "Сумки", "Bandage": "Бинт",
     "Barbarian": "Варвар", "Barbarians": "Варвары", "Bascinet": "Бацинет", "Bash": "Удар", "Battle": "Битва",
     "Battle Report": "Итоги боя", "Bearded Axe": "Бородовидный топор", "Beasts": "Звери", "Beggar": "Нищий",

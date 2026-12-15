@@ -16,7 +16,7 @@ import threading
 from collections import OrderedDict
 from pathlib import Path
 
-from screen_translator.core.glossary import Glossary
+from screen_translator.core.glossary import Glossary, keep_signs
 
 log = logging.getLogger(__name__)
 
@@ -162,7 +162,11 @@ def pick_device(prefer: str = "auto", cuda_dirs: list[Path] | None = None) -> tu
         _add_cuda_dll_dirs(cuda_dirs or [])
         try:
             if ctranslate2.get_cuda_device_count() > 0:
-                return "cuda", "int8_float16"
+                # GTX 10xx (Pascal) не умеет float16: там int8_float32, иначе перевод уходил на процессор.
+                have = ctranslate2.get_supported_compute_types("cuda")
+                for ct in ("int8_float16", "int8_float32", "int8", "float32"):
+                    if ct in have:
+                        return "cuda", ct
         except Exception as e:  # нет драйвера NVIDIA
             log.info("Видеокарта для перевода недоступна: %s", e)
     return "cpu", "int8"
@@ -178,6 +182,15 @@ class Translator:
         model_dir = Path(model_dir)
         self.device, self.compute_type = pick_device(device, cuda_dirs)
         self.model = None
+        # Токенизаторы нужны до пробного перевода на видеокарте: раньше проба падала на «нет sp_src»,
+        # и перевод всегда уходил на процессор, даже со скачанным cuBLAS.
+        self.sp_src = spm.SentencePieceProcessor(model_file=str(model_dir / "source.spm"))
+        self.sp_tgt = spm.SentencePieceProcessor(model_file=str(model_dir / "target.spm"))
+        meta = model_dir / "meta.json"
+        self.src_prefix = json.loads(meta.read_text("utf-8")).get("src_prefix", "") if meta.exists() else ""
+        self.beam_size = beam_size
+        self._model_lock = threading.Lock()
+        self._cpu_args = None  # пробный перевод ниже должен падать сразу, без перехода на процессор
         if self.device == "cuda":
             try:
                 self.model = ctranslate2.Translator(str(model_dir), device="cuda",
@@ -190,19 +203,13 @@ class Translator:
         if self.model is None:
             self.model = ctranslate2.Translator(str(model_dir), device="cpu", compute_type="int8",
                                                 intra_threads=threads)
-        self.sp_src = spm.SentencePieceProcessor(model_file=str(model_dir / "source.spm"))
-        self.sp_tgt = spm.SentencePieceProcessor(model_file=str(model_dir / "target.spm"))
-        meta = model_dir / "meta.json"
-        # Многоязычные модели (opus-mt-tc-big-en-zle) просят метку языка перед текстом.
-        self.src_prefix = json.loads(meta.read_text("utf-8")).get("src_prefix", "") if meta.exists() else ""
-        self.beam_size = beam_size
+        self._cpu_args = (str(model_dir), threads)
         self.glossary = glossary or Glossary()
         self.cache: OrderedDict[str, str] = OrderedDict()
         self.cache_size = cache_size
         self.cache_file = Path(cache_file) if cache_file else None
         self.hits = self.misses = 0
         self._lock = threading.Lock()   # кэш
-        self._model_lock = threading.Lock()
         self._load_cache()
 
     # --- кэш ---
@@ -256,8 +263,20 @@ class Translator:
                     t = [self.src_prefix] + t
                 tokens.append(t + ["</s>"])
             with self._model_lock:
-                res = self.model.translate_batch(tokens, beam_size=self.beam_size, max_decoding_length=300,
-                                                 repetition_penalty=1.1, no_repeat_ngram_size=0)
+                try:
+                    res = self.model.translate_batch(tokens, beam_size=self.beam_size, max_decoding_length=300,
+                                                     repetition_penalty=1.1, no_repeat_ngram_size=0)
+                except Exception as e:
+                    if self.device != "cuda" or self._cpu_args is None:
+                        raise
+                    # Видеокарта сбилась посреди работы (кончилась память под игру): дальше — на процессоре.
+                    import ctranslate2
+                    log.warning("Перевод на видеокарте сломался (%s), перехожу на процессор", e)
+                    md, threads = self._cpu_args
+                    self.model = ctranslate2.Translator(md, device="cpu", compute_type="int8", intra_threads=threads)
+                    self.device, self.compute_type = "cpu", "int8"
+                    res = self.model.translate_batch(tokens, beam_size=self.beam_size, max_decoding_length=300,
+                                                     repetition_penalty=1.1, no_repeat_ngram_size=0)
             out += [self.sp_tgt.decode(r.hypotheses[0]) for r in res]
         return out
 
@@ -355,7 +374,7 @@ class Translator:
             # Модель иногда сама дописывает кавычку в начале или конце предложения — убираем.
             body = " ".join(_STRAY_Q.sub("", x).strip() if quoted else x for x in tr[a:a + k])
             body = russian_quotes(body)
-            result.append(f"«{body}»" if quoted else body)
+            result.append(keep_signs(t, f"«{body}»" if quoted else body))
         return result
 
 

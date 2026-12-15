@@ -32,6 +32,8 @@ if IS_WIN:
     user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
     user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
     user32.SetWindowDisplayAffinity.restype = wintypes.BOOL
+    user32.GetWindow.restype = wintypes.HWND
+    user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
     user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                                     ctypes.c_int, wintypes.UINT]
 
@@ -90,37 +92,13 @@ def visible_windows() -> list[tuple[int, int, int, int]]:
         return []
     out: list[tuple[int, int, int, int]] = []
     me = os.getpid()
-    try:
-        dwm = ctypes.WinDLL("dwmapi")
-    except OSError:
-        dwm = None
+    dwm = _dwm()
 
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     def cb(hwnd, _):
-        try:
-            if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
-                return True
-            pid = wintypes.DWORD()
-            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            if pid.value == me:
-                return True
-            ex = user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
-            if ex & WS_EX_TRANSPARENT and ex & WS_EX_LAYERED:  # чужие оверлеи, пропускающие клики
-                return True
-            r = wintypes.RECT()
-            if dwm is not None:
-                cloaked = wintypes.DWORD()
-                if dwm.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), 4) == 0 and cloaked.value:
-                    return True  # окно другого рабочего стола или спрятанное приложение UWP
-                ok = dwm.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(r), ctypes.sizeof(r)) == 0  # без тени
-            else:
-                ok = False
-            if not ok and not user32.GetWindowRect(hwnd, ctypes.byref(r)):
-                return True
-            if r.right - r.left >= 40 and r.bottom - r.top >= 30:
-                out.append((r.left, r.top, r.right, r.bottom))
-        except Exception:
-            pass
+        r = _other_window_box(hwnd, me, dwm)
+        if r is not None:
+            out.append(r)
         return True
 
     try:
@@ -129,6 +107,84 @@ def visible_windows() -> list[tuple[int, int, int, int]]:
         log.debug("EnumWindows: %s", e)
         return []
     return out[:200]
+
+
+def _dwm():
+    try:
+        return ctypes.WinDLL("dwmapi")
+    except OSError:
+        return None
+
+
+def _other_window_box(hwnd, me: int, dwm) -> tuple[int, int, int, int] | None:
+    """Рамка видимого окна другой программы (без тени) или None, если окно не видно или это наше окно."""
+    try:
+        if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+            return None
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == me:
+            return None
+        ex = user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+        if ex & WS_EX_TRANSPARENT and ex & WS_EX_LAYERED:  # чужие оверлеи, пропускающие клики
+            return None
+        r = wintypes.RECT()
+        if dwm is not None:
+            cloaked = wintypes.DWORD()
+            if dwm.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), 4) == 0 and cloaked.value:
+                return None  # окно другого рабочего стола или спрятанное приложение UWP
+            ok = dwm.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(r), ctypes.sizeof(r)) == 0  # без тени
+        else:
+            ok = False
+        if not ok and not user32.GetWindowRect(hwnd, ctypes.byref(r)):
+            return None
+        if r.right - r.left >= 40 and r.bottom - r.top >= 30:
+            return r.left, r.top, r.right, r.bottom
+    except Exception:
+        pass
+    return None
+
+
+def subtract_rects(rect, covers) -> list[tuple[int, int, int, int]]:
+    """Части прямоугольника (x0, y0, x1, y1), не закрытые ни одним из covers."""
+    parts = [tuple(rect)]
+    for c in covers:
+        nxt = []
+        for x0, y0, x1, y1 in parts:
+            cx0, cy0, cx1, cy1 = max(x0, c[0]), max(y0, c[1]), min(x1, c[2]), min(y1, c[3])
+            if cx0 >= cx1 or cy0 >= cy1:
+                nxt.append((x0, y0, x1, y1))
+                continue
+            if y0 < cy0:
+                nxt.append((x0, y0, x1, cy0))
+            if cy1 < y1:
+                nxt.append((x0, cy1, x1, y1))
+            if x0 < cx0:
+                nxt.append((x0, cy0, cx0, cy1))
+            if cx1 < x1:
+                nxt.append((cx1, cy0, x1, cy1))
+        parts = nxt
+        if not parts:
+            break
+    return [p for p in parts if p[2] - p[0] >= 4 and p[3] - p[1] >= 4]
+
+
+def uncovered_parts(hwnd: int, rect) -> list[tuple[int, int, int, int]]:
+    """Видимые части окна программы: без кусков, закрытых окнами других программ, лежащими выше.
+    Окно настроек, оставленное позади браузера или игры, не должно вырезать дыру в переводе."""
+    if not IS_WIN or not hwnd:
+        return [tuple(rect)]
+    me, dwm = os.getpid(), _dwm()
+    covers = []
+    h = user32.GetWindow(wintypes.HWND(hwnd), 3)  # GW_HWNDPREV — окно над этим
+    n = 0
+    while h and n < 500:
+        r = _other_window_box(h, me, dwm)
+        if r is not None:
+            covers.append(r)
+        h = user32.GetWindow(h, 3)
+        n += 1
+    return subtract_rects(rect, covers)
 
 
 def foreground_info(overlay_hwnd: int = 0) -> dict | None:

@@ -90,7 +90,11 @@ def _continues(prev: Line, nxt: Line) -> bool:
     # Строка без точки, а следующая с заглавной — это список (характеристики, пункты меню,
     # журнал боя), а не перенос внутри предложения. Длинная строка прозы может перенестись
     # перед именем собственным, поэтому правило — только для строк до 7 слов.
-    if b[0].isupper() and a[-1].isalnum() and (len(a.split()) <= 7 or a[-1].isdigit()):
+    # Исключения — узкая колонка прозы (текст обтекает картинку): строка кончается служебным словом
+    # («…on the» / «Kenai Peninsula») или следующая начинается с имени из нескольких слов
+    # («…called the Alaska» / «Central Railroad began…»).
+    if b[0].isupper() and a[-1].isalnum() and (len(a.split()) <= 7 or a[-1].isdigit()) \
+            and not _prose_wrap(a, b):
         return False
     # Абзац, выровненный по центру (заголовки сайтов): строки с общим центром, последняя короче.
     if centered_pair(prev, nxt) and b[0].islower() and len(a.split()) >= 5:
@@ -100,9 +104,26 @@ def _continues(prev: Line, nxt: Line) -> bool:
     soft = (b[0].islower() or b[0] in "'\"‘“«") and a[-1] not in ".!?:" and " " in b
     if not soft and prev.box[2] < nxt.box[2] - 0.2 * (nxt.box[2] - nxt.box[0]):
         return False
-    # Абзац выровнен по левому краю. Следующая строка может начинаться левее
-    # (текст обтекает картинку), но не правее, иначе это центрированные кнопки.
-    return nxt.box[0] - prev.box[0] < 0.6 * h
+    # Абзац выровнен по левому краю. Следующая строка может начинаться чуть левее (красная строка),
+    # но не правее, иначе это центрированные кнопки. Строка намного левее — текст перестал обтекать
+    # картинку: общая плашка такого абзаца легла бы буквой «Г» на подпись под картинкой.
+    return -3 * h < nxt.box[0] - prev.box[0] < 0.6 * h
+
+
+_GLUE = {"the", "a", "an", "of", "in", "on", "at", "to", "by", "for", "from", "with", "and", "or", "as",
+         "into", "onto", "near", "via", "called", "named", "between", "that", "which", "his", "her", "its",
+         "their", "this", "these", "those", "than", "is", "was", "were", "are", "be", "been"}
+
+
+def _prose_wrap(a: str, b: str) -> bool:
+    if a[-1].isdigit():
+        return False
+    wa, wb = a.split(), b.split()
+    if len(wa) >= 3 and wa[-1] in _GLUE:
+        return True
+    # «…called the Alaska» + «Central Railroad…»: название из нескольких слов разорвано переносом.
+    return len(wa) >= 5 and wa[-2].lower() == "the" and wa[-1][:1].isupper() \
+        and len(wb) >= 3 and wb[1][:1].isupper()
 
 
 def _same_center(a: Line, b: Line) -> bool:
@@ -118,11 +139,23 @@ def group_lines(lines: list[Line]) -> list[Block]:
     lines = sorted(lines, key=lambda l: (l.box[1], l.box[0]))
     blocks: list[Block] = []
     for ln in lines:
-        # Ищем абзац, последняя строка которого стоит прямо над этой.
-        for b in reversed(blocks[-6:]):
-            if _continues(b.lines[-1], ln):
+        # Ищем абзац, последняя строка которого стоит прямо над этой. Смотрим все абзацы, а не несколько
+        # последних: на странице в несколько колонок (Википедия: оглавление, текст, таблица) между двумя
+        # строками одного абзаца встают строки других колонок, и абзац резался на куски по 2–3 строки.
+        for b in reversed(blocks):
+            last = b.lines[-1]
+            if last.box[3] < ln.box[1] - 2 * max(ln.h, last.h):
+                continue
+            if _continues(last, ln):
                 b.lines.append(ln)
                 break
         else:
             blocks.append(Block([ln]))
+    for b in blocks:
+        # Верхняя строка, срезанная краем окна при прокрутке: она ниже остальных строк абзаца и читается
+        # с ошибками («tne center or tne state»). Переводить её — только портить начало абзаца.
+        if len(b.lines) >= 2:
+            first, rest = b.lines[0], b.lines[1:]
+            if first.score < 0.97 and first.h < 0.85 * median(l.h for l in rest):
+                b.lines.pop(0)
     return blocks

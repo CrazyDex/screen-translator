@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import copy
+import os
 import queue
 import threading
 import time
@@ -325,6 +326,13 @@ class Worker(threading.Thread):
                     return unstable + 1
                 frame, thumb = frame2, thumb2
         self.busy = True
+        dump = os.environ.get("ST_FRAME_DUMP")
+        if dump:  # для разбора на живом экране: какой кадр ушёл в распознавание
+            try:
+                from PIL import Image
+                Image.fromarray(frame.bgr[:, :, ::-1]).save(dump)
+            except Exception as e:  # noqa: BLE001
+                log.debug("кадр не сохранился: %s", e)
         try:
             res = self.engine.process(frame, self.spec.min_score)
         finally:
