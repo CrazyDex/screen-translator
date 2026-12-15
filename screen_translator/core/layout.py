@@ -135,6 +135,43 @@ def centered_pair(a: Line, b: Line) -> bool:
     return _same_center(a, b) and abs(a.box[0] - b.box[0]) > 0.6 * max(a.h, b.h, 1.0)
 
 
+def _join_row_pieces(blocks: list[Block]) -> list[Block]:
+    """Строка абзаца, разорванная распознаванием на два куска (значок, транскрипция, сноска посередине:
+    «Alaska (/ə.ˈlæs.kə/ 🔊» + «, ə-LASS-kə) is a U.S. state…»). Правый кусок оставался отдельным абзацем
+    и его плашка ложилась поверх плашки абзаца. Приклеиваем такой кусок к строке абзаца на той же высоте."""
+    out: list[Block] = []
+    hosts = [a for a in blocks if len(a.lines) >= 2]
+    for b in blocks:
+        if len(b.lines) != 1:
+            out.append(b)
+            continue
+        piece = b.lines[0]
+        px0, py0, px1, py1 = piece.box
+        host = None
+        for a in hosts:
+            ax0, _, ax1, _ = a.box
+            if px0 < ax0 - 2 or px1 > ax1 + 0.5 * piece.h:  # кусок внутри ширины абзаца
+                continue
+            for i, ln in enumerate(a.lines):
+                lx0, ly0, lx1, ly1 = ln.box
+                ov = min(py1, ly1) - max(py0, ly0)
+                if ov < 0.6 * min(piece.h, ln.h) or not 0.75 < piece.h / max(ln.h, 1.0) < 1.33:
+                    continue
+                if 0 <= px0 - lx1 < 2.5 * max(piece.h, ln.h):
+                    host = (a, i)
+                    break
+            if host:
+                break
+        if host is None:
+            out.append(b)
+            continue
+        a, i = host
+        ln = a.lines[i]
+        a.lines[i] = Line(f"{ln.text} {piece.text}".strip(),
+                          (ln.box[0], min(ln.box[1], py0), px1, max(ln.box[3], py1)), min(ln.score, piece.score))
+    return out
+
+
 def group_lines(lines: list[Line]) -> list[Block]:
     lines = sorted(lines, key=lambda l: (l.box[1], l.box[0]))
     blocks: list[Block] = []
@@ -151,6 +188,7 @@ def group_lines(lines: list[Line]) -> list[Block]:
                 break
         else:
             blocks.append(Block([ln]))
+    blocks = _join_row_pieces(blocks)
     for b in blocks:
         # Верхняя строка, срезанная краем окна при прокрутке: она ниже остальных строк абзаца и читается
         # с ошибками («tne center or tne state»). Переводить её — только портить начало абзаца.

@@ -225,3 +225,63 @@ def test_playing_video_recognizes_only_the_subtitle_band():
     finally:
         w.stop()
         w.join(3)
+
+
+def test_old_caption_on_a_changed_video_picture_is_not_left_hanging():
+    """Видео сменило план: надпись, распознанная на прошлом плане вне полосы субтитров, не должна висеть."""
+    class VideoGrabber(FakeGrabber):
+        def grab(self, monitor, region=None):
+            self.img[0:200, 0:300] = np.random.randint(0, 255, (200, 300, 3), np.uint8)
+            return super().grab(monitor, region)
+
+    class SubEngine(FakeEngine):
+        def process(self, frame, min_score=0.6, crops=None, keep=()):
+            self.calls += 1
+            blocks = [Block([Line("Subtitle line here", (60, 160, 240, 180))], "Строка субтитра")]
+            if self.calls == 1:
+                blocks.append(Block([Line("Enjoyment", (40, 20, 120, 40))], "Наслаждение"))
+            return Result(blocks + list(keep), frame.monitor, (0, 0, 300, 200), 1, 1)
+
+    g, e, res, st = VideoGrabber(), SubEngine(), [], []
+    shown = []
+    w = Worker(lambda: e, CaptureSpec(interval_ms=300), on_result=lambda r, k: shown.append(r),
+               on_status=lambda c, t: st.append(c), make_grabber=lambda: g)
+    w.start()
+    try:
+        w.set_auto(True)
+        assert wait(lambda: e.calls >= 5, 10)
+        last = shown[-1]
+        assert all(b.translation != "Наслаждение" for b in last.blocks), [b.translation for b in last.blocks]
+    finally:
+        w.stop()
+        w.join(3)
+
+
+def test_when_video_stops_the_whole_screen_is_recognized_once():
+    """Пока шло видео, распознавали только полосу субтитров. Видео встало (или открыли страницу) — весь экран."""
+    class VideoGrabber(FakeGrabber):
+        playing = True
+
+        def grab(self, monitor, region=None):
+            if self.playing:
+                self.img[0:200, 0:300] = np.random.randint(0, 255, (200, 300, 3), np.uint8)
+            return super().grab(monitor, region)
+
+    class SubEngine(FakeEngine):
+        def process(self, frame, min_score=0.6, crops=None, keep=()):
+            self.calls += 1
+            self.crops.append(crops)
+            b = Block([Line("Subtitle line here", (60, 160, 240, 180))], "Строка субтитра")
+            return Result([b] + list(keep), frame.monitor, (0, 0, 300, 200), 1, 1)
+
+    g, e, res, st = VideoGrabber(), SubEngine(), [], []
+    w = make(g, e, res, st)
+    try:
+        w.set_auto(True)
+        assert wait(lambda: any(c and len(c) == 1 and c[0][3] - c[0][1] < 100 for c in e.crops), 10)
+        g.playing = False
+        n = e.calls
+        assert wait(lambda: any(c is None for c in e.crops[n:]), 6), e.crops[n:]
+    finally:
+        w.stop()
+        w.join(3)

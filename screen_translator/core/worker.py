@@ -79,6 +79,7 @@ class Worker(threading.Thread):
         self._screen_changed = False  # сторож увидел новую картинку, пока шло распознавание или ИИ
         self._refine_blocks: list = []  # абзацы, которые сейчас переводит ИИ
         self._retranslate = False     # перевести экран заново, даже если миниатюра не менялась
+        self._band_partial = False    # последний кадр распознан только по полосе субтитров
         self._base_thumb = None       # миниатюра кадра, распознанного последним (для частичного распознавания)
         self._base_result = None      # его перевод — до подгонок сторожа (убранные плашки в нём есть)
         self._base_area = None
@@ -487,9 +488,12 @@ class Worker(threading.Thread):
         lens = self._focus_box(area)
         need_lens = lens is not None and not self._covered(lens, area, thumb)
         moving = unstable >= 3  # картинка меняется всё время (видео, игра): ждать, пока устоится, бесполезно
+        still = area == self._last_area and not changed(self._last_thumb, thumb)
+        finish = still and self._band_partial and not need_lens  # видео встало, а распознана была только полоса
+        if finish:
+            moving = False
         if not force:
-            if area == self._last_area and not changed(self._last_thumb, thumb) and not self._retranslate \
-                    and not need_lens:
+            if still and not self._retranslate and not need_lens and not finish:
                 self._calm_tick()
                 return 0
             # Прокрутка страницы или сдвиг камеры: сразу двигаем готовый перевод вместе с текстом.
@@ -521,7 +525,7 @@ class Worker(threading.Thread):
                     self._retranslate = False
                 self._calm_tick()
                 return 3 if moving else 0
-        if not force and not need_lens and not self._skip_recall:
+        if not force and not need_lens and not self._skip_recall and not finish:
             mem = self._recall(thumb, area)
             if mem is not None:  # этот экран переводили только что — показываем готовое
                 log.debug("экран как раньше, перевод из памяти (%d абзацев)", len(mem[3].blocks))
@@ -567,6 +571,11 @@ class Worker(threading.Thread):
             self._video = self._band = None
             self._band_steps = self._band_misses = 0
             self._band_scan = True
+            if self._band_partial:
+                # Пока шло видео, смотрели только полосу субтитров. Движение кончилось (видео встало или
+                # открылась другая страница) — один раз распознаём всё, иначе остальной текст не переведётся.
+                self._band_partial = False
+                return None
             return plan
         fl, ft = frame.left, frame.top
         w, h = area[2], area[3]
@@ -584,6 +593,7 @@ class Worker(threading.Thread):
         vid = self._video
         self._band_steps += 1
         self._band_scan = False
+        self._band_partial = True
         others = [c for c in crops if c is not big]
         bc = (band[0] - fl, band[1] - ft, band[2] - fl, band[3] - ft)
         final = [bc] + others
@@ -596,9 +606,12 @@ class Worker(threading.Thread):
             base = self._base_result
             if base is not None and self._base_area == area:
                 ids = {id(b) for b in keep}
-                for b in base.blocks:  # текст на самом видео вне полосы (слайд, надпись) остаётся как был
+                # под которыми картинка сменилась (видео сменило план) — убрать, иначе старая надпись висит
+                gone = set(stale_blocks(base.blocks, area, self._base_thumb, thumb)) \
+                    if thumb is not None and self._base_thumb is not None else set()
+                for i, b in enumerate(base.blocks):  # текст на самом видео вне полосы (слайд, надпись) остаётся как был
                     x0, y0, x1, y1 = b.box
-                    if id(b) not in ids and vid[0] <= x0 and vid[1] <= y0 and x1 <= vid[2] and y1 <= vid[3] \
+                    if i not in gone and id(b) not in ids and vid[0] <= x0 and vid[1] <= y0 and x1 <= vid[2] and y1 <= vid[3] \
                             and not under(b.box):
                         keep.append(b)
         return final, keep, list(plan[2]) if plan else []

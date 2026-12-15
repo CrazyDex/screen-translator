@@ -30,3 +30,20 @@ def test_heading_not_merged_with_text_and_hyphenation():
 
 def test_zero_height_lines_do_not_crash():
     assert len(group_lines([L("abc", 0, 10, 10, 10), L("def", 0, 10, 10, 10)])) == 2
+
+
+def test_line_split_by_an_icon_stays_in_its_paragraph():
+    """Википедия: строка разорвана значком звука — правый кусок не должен стать отдельной плашкой поверх абзаца."""
+    ls = [Line("Alaska (/ə.ˈlæs.kə/", (479, 396, 640, 416), 0.95),
+          Line(", ə-LASS-kə)[4] is a U.S. state located in the northwestern", (647, 394, 1055, 416), 0.97),
+          Line("regions of North America. Part of the Western United States region, it is one of the two",
+               (479, 421, 1088, 442), 0.99),
+          Line("non-contiguous U.S. states, alongside Hawaii. Alaska is the northernmost,", (479, 447, 1000, 468), 0.99)]
+    blocks = group_lines(ls)
+    assert len(blocks) == 1, [b.text for b in blocks]
+    assert "LASS-kə)[4] is a U.S. state" in blocks[0].text
+
+
+def test_menu_items_in_one_row_stay_separate():
+    blocks = group_lines([Line("File", (10, 10, 40, 30)), Line("Edit", (60, 10, 90, 30)), Line("View", (110, 10, 150, 30))])
+    assert [b.text for b in blocks] == ["File", "Edit", "View"]
