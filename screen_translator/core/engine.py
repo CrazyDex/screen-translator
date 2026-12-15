@@ -63,6 +63,7 @@ class Engine:
             lines, done = [], []
             H, W = frame.bgr.shape[:2]
             for x0, y0, x1, y1 in crops:
+                widened = False
                 # Строка, обрезанная краем куска, значит, что кусок прошёл по тексту (например, закрылось
                 # окно, под которым был абзац). Расширяем кусок в ту сторону и распознаём ещё раз.
                 for _ in range(3):
@@ -83,11 +84,13 @@ class Engine:
                         break
                     x0, x1 = max(0, x0 - 400) if "l" in cut else x0, min(W, x1 + 400) if "r" in cut else x1
                     y0, y1 = max(0, y0 - 60) if "t" in cut else y0, min(H, y1 + 60) if "b" in cut else y1
+                    widened = True
                 for ln in good:
                     a, b, c, d = ln.box
                     ln.box = (a + x0, b + y0, c + x0, d + y0)
                     lines.append(ln)
-                done.append((x0 + frame.left, y0 + frame.top, x1 + frame.left, y1 + frame.top))
+                if widened:
+                    done.append((x0 + frame.left, y0 + frame.top, x1 + frame.left, y1 + frame.top))
             lines.sort(key=lambda ln: (ln.box[1], ln.box[0]))
             # готовые абзацы, на которые наехал расширенный кусок, распознаны заново — старые убираем
             keep = [k for k in keep if not any(k.box[0] < r[2] and k.box[2] > r[0] and k.box[1] < r[3]
@@ -140,7 +143,7 @@ def _shift(b: Block, dx: int, dy: int) -> Block:
 
 
 def stale_blocks(blocks: list[Block], area: tuple[int, int, int, int], old_thumb: np.ndarray,
-                 new_thumb: np.ndarray, cell: int = 10) -> list[int]:
+                 new_thumb: np.ndarray, cell: int = 10, old_gray=None, new_gray=None) -> list[int]:
     """Номера абзацев, под которыми картинка изменилась (текст пропал или сменился) — их плашки убрать сразу,
     не дожидаясь нового распознавания."""
     from screen_translator.core.capture import changed_cells
@@ -151,13 +154,61 @@ def stale_blocks(blocks: list[Block], area: tuple[int, int, int, int], old_thumb
     step = max(1, cell // 2) * 2
     out = []
     for i, b in enumerate(blocks):
-        x0, y0, x1, y1 = b.box
-        cx0, cy0 = int((x0 - left) // step), int((y0 - top) // step)
-        cx1, cy1 = int((x1 - left) // step) + 1, int((y1 - top) // step) + 1
-        sub = mask[max(0, cy0):max(0, cy1), max(0, cx0):max(0, cx1)]
-        if sub.size == 0 or sub.any():
+        if _touched(b.box, mask, left, top, step) and not (
+                old_gray is not None and new_gray is not None and same_letters(b.box, area, old_gray, new_gray)):
             out.append(i)
     return out
+
+
+def _letters(crop: np.ndarray) -> np.ndarray | None:
+    """Маска букв в куске серого кадра: пиксели «меньшинства» по яркости (светлые буквы на тёмной подложке
+    субтитров или тёмные буквы на светлой странице). None — куска без контраста не разобрать."""
+    if crop.size < 16:
+        return None
+    lo, hi = np.percentile(crop, (5, 95))
+    if hi - lo < 60:
+        return None
+    m = crop > (lo + hi) / 2
+    return m if m.mean() < 0.5 else ~m
+
+
+def same_letters(box, area, old_gray: np.ndarray, new_gray: np.ndarray) -> bool:
+    """Те же ли буквы под абзацем, хотя картинка вокруг них сменилась. Под субтитрами видео фон меняется
+    каждый кадр, а сам текст держится секунды: без этой проверки перевод снимался бы сразу после показа."""
+    left, top = area[0], area[1]
+    x0, y0, x1, y1 = (int(round((v - o) / 2)) for v, o in zip(box, (left, top, left, top)))
+    h, w = old_gray.shape[:2]
+    if old_gray.shape != new_gray.shape:
+        return False
+    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+    if x1 - x0 < 8 or y1 - y0 < 4:
+        return False
+    a, b = _letters(old_gray[y0:y1, x0:x1]), _letters(new_gray[y0:y1, x0:x1])
+    if a is None or b is None:
+        return False
+    import cv2
+    k = np.ones((3, 3), np.uint8)
+    da = cv2.dilate(a.astype(np.uint8), k).astype(bool)
+    db = cv2.dilate(b.astype(np.uint8), k).astype(bool)
+    # почти каждая буква старого кадра есть в новом и наоборот (с допуском в пиксель)
+    na, nb = int(a.sum()), int(b.sum())
+    if na == 0 or nb == 0:
+        return False
+    return (a & db).sum() / na > 0.85 and (b & da).sum() / nb > 0.85
+
+
+def _touched(box, mask, left: int, top: int, step: int) -> bool:
+    """Сменилась ли картинка под абзацем. Крайние клетки большого абзаца не считаем: выпадающий список
+    или меню, вставшее вплотную к тексту, задевает его край на пару пикселей, а сам текст виден."""
+    x0, y0, x1, y1 = box
+    cx0, cy0 = int((x0 - left) // step), int((y0 - top) // step)
+    cx1, cy1 = int((x1 - left) // step) + 1, int((y1 - top) // step) + 1
+    if cx1 - cx0 > 4:
+        cx0, cx1 = cx0 + 1, cx1 - 1
+    if cy1 - cy0 > 4:
+        cy0, cy1 = cy0 + 1, cy1 - 1
+    sub = mask[max(0, cy0):max(0, cy1), max(0, cx0):max(0, cx1)]
+    return sub.size == 0 or bool(sub.any())
 
 
 def plan_crop(blocks: list[Block], area: tuple[int, int, int, int], old_thumb: np.ndarray, new_thumb: np.ndarray,
@@ -181,6 +232,7 @@ def plan_crop(blocks: list[Block], area: tuple[int, int, int, int], old_thumb: n
         x, y, cw, ch = (int(v) for v in stats[i, :4])
         rects.append([max(0, x * step - margin), max(0, y * step - margin),
                       min(w, (x + cw) * step + margin), min(h, (y + ch) * step + margin)])
+    rects = merge_rects(rects)
     # Абзацы, которые задевает кусок, убираем: их закрыло всплывшее окно (или они сменились), а остальной
     # перевод остаётся как был. Когда окно закроется, экран вернётся к прежнему — его перевод программа помнит.
     def hits(box, r):
@@ -204,10 +256,35 @@ def plan_crop(blocks: list[Block], area: tuple[int, int, int, int], old_thumb: n
         rest = left_over
     keep, gone = [], []
     for b in blocks:
-        (gone if any(hits(b.box, r) for r in rects) else keep).append(b)
+        (gone if any(hits(b.box, r) for r in rects) and _touched(b.box, mask, left, top, step) else keep).append(b)
     if sum((r[2] - r[0]) * (r[3] - r[1]) for r in rects) > max_part * w * h:
         return None
     return [tuple(r) for r in rects], keep, rest + [tuple(b.box) for b in gone] + [tuple(b) for b in hidden]
+
+
+def merge_rects(rects: list[list[int]], slack: float = 1.3, extra: int = 8000) -> list[list[int]]:
+    """Склеить соседние куски (вкладки браузера, строка значков): каждое распознавание куска стоит секунду-две
+    само по себе, а одна полоса вместо десятка кусочков — один раз. Далёкие куски не склеиваем, чтобы
+    не распознавать лишнее между ними."""
+    rs = [list(r) for r in rects]
+
+    def area(r):
+        return max(0, r[2] - r[0]) * max(0, r[3] - r[1])
+    merged = True
+    while merged and len(rs) > 1:
+        merged = False
+        for i in range(len(rs)):
+            for j in range(i + 1, len(rs)):
+                a, b = rs[i], rs[j]
+                u = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
+                if area(u) <= slack * (area(a) + area(b)) + extra:
+                    rs[i] = u
+                    del rs[j]
+                    merged = True
+                    break
+            if merged:
+                break
+    return rs
 
 
 def small_gray(bgr: np.ndarray) -> np.ndarray:

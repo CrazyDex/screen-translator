@@ -147,3 +147,50 @@ def test_crop_through_text_is_widened():
     assert (100, 100, 800, 120) in boxes  # строка целиком, после расширения куска
     assert old.box in boxes and hit.box not in boxes  # старый кусок строки заменён
     assert len(seen) == 2
+
+
+def test_merge_rects_joins_tab_strip_only():
+    from screen_translator.core.engine import merge_rects
+
+    tabs = [[48, 0, 212, 52], [218, 0, 352, 52], [388, 0, 522, 52], [548, 0, 672, 52]]
+    assert merge_rects(tabs) == [[48, 0, 672, 52]]
+    far = [[838, 268, 1292, 802], [0, 988, 282, 1062], [1358, 148, 1422, 212]]
+    assert len(merge_rects(far)) == 3  # подсказка, строка адреса и значок — отдельно
+
+
+def test_dropdown_grazing_paragraph_edge_keeps_its_plate():
+    import numpy as np
+
+    from screen_translator.core.engine import Block, Line, stale_blocks
+
+    para = Block([Line("A paragraph of text", (380, 270, 1180, 370))], "абзац")
+    old = np.full((108, 192), 200, np.int16)
+    edge = old.copy()
+    edge[10:60, 10:39] = 30  # список до x=390 задевает левый край абзаца (x=380)
+    assert stale_blocks([para], (0, 0, 1920, 1080), old, edge) == []
+    over = old.copy()
+    over[25:40, 50:80] = 30  # окно легло на середину абзаца
+    assert stale_blocks([para], (0, 0, 1920, 1080), old, over) == [0]
+
+
+def test_subtitle_over_moving_video_is_not_stale():
+    import cv2
+    import numpy as np
+
+    from screen_translator.core.engine import Block, Line, small_gray, stale_blocks
+    from screen_translator.core.capture import thumbnail
+
+    rng = np.random.default_rng(1)
+
+    def frame(text):
+        img = rng.integers(0, 255, (400, 800, 3), dtype=np.uint8)  # «видео» — каждый кадр другое
+        img[300:360, 100:700] //= 4                                   # полупрозрачная подложка субтитра
+        cv2.putText(img, text, (120, 345), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (255, 255, 255), 3)
+        return img
+
+    sub = Block([Line("Hello there my friend", (100, 300, 700, 360))], "Привет, друг")
+    area = (0, 0, 800, 400)
+    a, b, c = frame("Hello there my friend"), frame("Hello there my friend"), frame("Something else now")
+    assert stale_blocks([sub], area, thumbnail(a), thumbnail(b)) == [0]  # без букв — «сменилось»
+    assert stale_blocks([sub], area, thumbnail(a), thumbnail(b), old_gray=small_gray(a), new_gray=small_gray(b)) == []
+    assert stale_blocks([sub], area, thumbnail(a), thumbnail(c), old_gray=small_gray(a), new_gray=small_gray(c)) == [0]

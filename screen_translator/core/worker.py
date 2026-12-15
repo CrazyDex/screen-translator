@@ -63,6 +63,9 @@ class Worker(threading.Thread):
         self.ai_only = False          # ИИ включён: ждать его перевод и показать один раз (без быстрого)
         self.ai_wait_s = 4.0          # …но не дольше: потом показываем, что есть, и уточняем дальше на глазах
         self._llm_errors = 0          # ошибок ИИ подряд
+        # «Только ИИ», а текст меняется быстрее, чем ИИ успевает (субтитры видео, реплики в игре): сколько раз
+        # подряд перевод ИИ бросили. С двух — показываем быстрый перевод сразу, ИИ уточняет, когда успевает.
+        self._ai_aborts = 0
         self._llm_restarts = 0        # перезапусков ИИ за сеанс
         # Сторож экрана (см. _watch_loop): можно ли снимать экран из второго потока (окно перевода
         # исключено из снимков, не игра) и как часто.
@@ -201,8 +204,9 @@ class Worker(threading.Thread):
                 return None  # сторож увидел новую картинку — сначала переведём её
             if self.auto and time.monotonic() - checked > self.spec.interval_ms / 1000:
                 checked = time.monotonic()
-                ref = self._refine_frame[0] if self._refine_frame else self._last_thumb
-                if self._touches_text(blocks, res.area, ref, thumbnail(self._grab(grabber).bgr)):
+                ref = self._refine_frame if self._refine_frame else (self._last_thumb, self._last_gray)
+                fr = self._grab(grabber).bgr
+                if self._touches_text(blocks, res.area, ref[0], thumbnail(fr), ref[1], small_gray(fr)):
                     return None  # текст на экране сменился — сначала новый кадр
             b = blocks[i]
             try:
@@ -242,7 +246,7 @@ class Worker(threading.Thread):
     def _ask_llm(self, llm, text: str, on_slow=None, slow_at: float = 0.0):
         """Один абзац ИИ на слабой видеокарте думает до 30 секунд. Ждём ответ, но бросаем ожидание, как только
         сменилась картинка или пришла команда: быстрый перевод новой подсказки не должен ждать ИИ. Брошенный
-        ответ всё равно доходит и попадает в память ИИ — при следующем показе этого текста он возьмётся оттуда."""
+        запрос отменяем, чтобы ИИ не занимал видеокарту, пока распознаётся новый экран."""
         box: dict = {}
 
         def job():
@@ -255,6 +259,12 @@ class Worker(threading.Thread):
         while th.is_alive():
             th.join(0.1)
             if th.is_alive() and (self._screen_changed or not self._running or not self._q.empty()):
+                cancel = getattr(llm, "cancel", None)
+                if cancel is not None:
+                    try:
+                        cancel()  # иначе брошенный ответ ещё до 30 с занимает видеокарту и тормозит распознавание
+                    except Exception:  # noqa: BLE001
+                        pass
                 return _GAVE_UP
             if on_slow is not None and th.is_alive() and time.monotonic() > slow_at:
                 on_slow()  # ответ ещё не готов, а ждать дольше нельзя — показать быстрый перевод
@@ -364,14 +374,15 @@ class Worker(threading.Thread):
                 return
             if not changed(last_thumb, thumb):
                 return
-            self._watch_seen = (thumb, small_gray(frame.bgr), area)
+            gray = small_gray(frame.bgr)
+            self._watch_seen = (thumb, gray, area)
             self._retranslate = True
             # Мигающий значок, часы, анимация в стороне от текста не должны прерывать ИИ: иначе на живом
             # экране (вкладки браузера, игра) он не успевает перевести ничего. Прерываем, только если
             # сменилась картинка под переводимыми абзацами.
             rb, rf = self._refine_blocks, self._refine_frame
-            if self._touches_text(res.blocks if res else [], area, last_thumb, thumb) or (
-                    rb and rf and rf[2] == area and self._touches_text(rb, area, rf[0], thumb)):
+            if self._touches_text(res.blocks if res else [], area, last_thumb, thumb, last_gray, gray) or (
+                    rb and rf and rf[2] == area and self._touches_text(rb, area, rf[0], thumb, rf[1], gray)):
                 self._screen_changed = True
             mem = self._recall(thumb, area)
             if mem is not None:  # экран стал как был (подсказка закрылась) — сразу его перевод
@@ -382,7 +393,6 @@ class Worker(threading.Thread):
             if not res or not res.blocks:
                 self._last_thumb = thumb
                 return
-            gray = self._watch_seen[1]
             new = self._follow(res, area, last_thumb, thumb, last_gray, gray)
             self._last_thumb, self._last_gray = thumb, gray
             if new is not None:
@@ -391,13 +401,16 @@ class Worker(threading.Thread):
                 self.on_result(new, "partial")
 
     @staticmethod
-    def _touches_text(blocks, area, old_thumb, thumb) -> bool:
-        """Сменилась картинка под абзацами или почти весь экран (другая страница, прокрутка)."""
+    def _touches_text(blocks, area, old_thumb, thumb, old_gray=None, gray=None) -> bool:
+        """Сменилась картинка под абзацами или почти весь экран (другая страница, прокрутка).
+        С серыми кадрами абзац с теми же буквами (субтитр поверх идущего видео) не считается сменившимся."""
         if old_thumb is None or thumb is None or old_thumb.shape != thumb.shape:
             return True
-        if float(changed_cells(old_thumb, thumb).mean()) > 0.3:
+        if not blocks:
+            return float(changed_cells(old_thumb, thumb).mean()) > 0.3
+        if old_gray is None and float(changed_cells(old_thumb, thumb).mean()) > 0.3:
             return True
-        return bool(blocks) and bool(stale_blocks(blocks, area, old_thumb, thumb))
+        return bool(stale_blocks(blocks, area, old_thumb, thumb, old_gray=old_gray, new_gray=gray))
 
     @staticmethod
     def _follow(res: Result, area, old_thumb, thumb, old_gray, gray) -> Result | None:
@@ -411,7 +424,7 @@ class Worker(threading.Thread):
                 log.debug("поиск сдвига: %s", e)
         if sh is not None:
             return Result(sh[0], res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, list(res.pending))
-        gone = set(stale_blocks(res.blocks, area, old_thumb, thumb))
+        gone = set(stale_blocks(res.blocks, area, old_thumb, thumb, old_gray=old_gray, new_gray=gray))
         if not gone:
             return None
         keep = [b for i, b in enumerate(res.blocks) if i not in gone]
@@ -557,15 +570,21 @@ class Worker(threading.Thread):
             self._saved_at = time.monotonic()
             self.engine.translator.save_cache()
         log.debug("кадр: OCR %d мс, перевод %d мс, абзацев %d", res.ocr_ms, res.mt_ms, len(res.blocks))
-        if res.pending and self.ai_only and getattr(self.engine, "llm", None) is not None \
-                and not self._screen_changed:
+        has_llm = getattr(self.engine, "llm", None) is not None
+        fast_first = self.ai_only and self._ai_aborts >= 2
+        if res.pending and self.ai_only and has_llm and not self._screen_changed and not fast_first:
             # Только ИИ: быстрый перевод не показываем, ждём перевод ИИ для всех абзацев.
             # На экране пока старый перевод — его и стережёт сторож.
             done = self._refine(res, grabber, quiet=True)
             if done is None:
                 with self._shown_lock:
                     self._retranslate = True  # прервали — переведём экран заново на следующем шаге
+                if self._screen_changed:
+                    self._ai_aborts += 1
+                    if self._ai_aborts == 2:
+                        log.debug("текст меняется быстрее, чем успевает ИИ: показываю быстрый перевод сразу")
                 return 0
+            self._ai_aborts = 0
             if not done.shown:
                 done = self._settle(done, thumb, gray, area)
                 self.on_result(done, "full")
@@ -573,7 +592,10 @@ class Worker(threading.Thread):
             res = self._settle(res, thumb, gray, area)
             self.on_result(res, "full")
             if res.pending and not self._screen_changed:
-                self._refine(res, grabber)
+                done = self._refine(res, grabber)
+                if fast_first:
+                    # Текст успокоился (ИИ дважды успел до смены) — снова ждём ИИ, как просили.
+                    self._ai_aborts = min(4, self._ai_aborts + 1) if done is None else self._ai_aborts - 1
         if res.pending:
             if getattr(self.engine, "llm", None) is not None and time.monotonic() - self._llm_saved_at > 120:
                 self._llm_saved_at = time.monotonic()

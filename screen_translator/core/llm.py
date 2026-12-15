@@ -356,10 +356,34 @@ class LlmServer:
             timeout = 30 if self.device == "gpu" else 90
         body = json.dumps({"prompt": prompt, "n_predict": n_predict, "temperature": 0, "top_k": 1,
                            "stop": ["<end_of_turn>"], "cache_prompt": True}).encode()
-        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/completion", data=body,
-                                     headers={"Content-Type": "application/json"})
-        with self._lock, urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8")).get("content", "")
+        import http.client
+
+        with self._lock:
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+            self._conn = conn
+            try:
+                conn.request("POST", "/completion", body, {"Content-Type": "application/json"})
+                r = conn.getresponse()
+                data = r.read()
+                if r.status != 200:
+                    raise LlmError(f"ИИ-переводчик ответил {r.status}")
+                return json.loads(data.decode("utf-8")).get("content", "")
+            finally:
+                self._conn = None
+                conn.close()
+
+    def cancel(self) -> None:
+        """Бросить текущий запрос: сервер, заметив закрытое соединение, перестаёт писать ответ
+        и освобождает видеокарту для распознавания."""
+        import socket
+
+        conn = getattr(self, "_conn", None)
+        sock = getattr(conn, "sock", None) if conn is not None else None
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -434,6 +458,9 @@ class LlmTranslator:
         self.cache[key] = out
         self._dirty = True
         return out
+
+    def cancel(self) -> None:
+        self.server.cancel()
 
     def save_cache(self, limit: int = 20000) -> None:
         if not (self.cache_file and self._dirty):

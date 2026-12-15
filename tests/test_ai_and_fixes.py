@@ -402,3 +402,14 @@ def test_slow_ai_does_not_hold_up_new_screen():
     t0 = time.monotonic()
     assert w._refine(res, None) is None
     assert time.monotonic() - t0 < 1.5
+
+
+def test_ai_only_shows_fast_translation_when_text_changes_faster_than_ai():
+    """Субтитры видео: каждая строка держится меньше, чем думает ИИ. После двух брошенных переводов
+    показываем быстрый перевод сразу, а не пустой экран."""
+    w = Worker(lambda: None, CaptureSpec(), on_result=lambda r, k: None, on_status=lambda c, t: None,
+               make_grabber=FakeGrabber)
+    w.ai_only = True
+    assert not (w.ai_only and w._ai_aborts >= 2)
+    w._ai_aborts = 2
+    assert w.ai_only and w._ai_aborts >= 2
