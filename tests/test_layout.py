@@ -47,3 +47,22 @@ def test_line_split_by_an_icon_stays_in_its_paragraph():
 def test_menu_items_in_one_row_stay_separate():
     blocks = group_lines([Line("File", (10, 10, 40, 30)), Line("Edit", (60, 10, 90, 30)), Line("View", (110, 10, 150, 30))])
     assert [b.text for b in blocks] == ["File", "Edit", "View"]
+
+
+def test_wikipedia_lead_is_one_paragraph_and_the_hatnote_is_separate():
+    """Рамки OCR со страницы «Alaska»: интервал строк в полторы высоты рамки — всё ещё один абзац."""
+    raw = [((44, 6, 608, 24), "This article is about the U.S. state. For other uses, see Alaska (disambiguation)."),
+           ((44, 31, 550, 51), "\"Alaskan\" redirects here. For other uses, see Alaskan (disambiguation)."),
+           ((19, 60, 160, 87), "Alaska (/ə.'læs.kə/"),
+           ((180, 60, 594, 87), "①, ə-LASS-kə)[4] is a U.S. state located in the northwestern"),
+           ((17, 92, 630, 110), "regions of North America. Part of the Western United States region, it is one of the two"),
+           ((16, 118, 544, 137), "non-contiguous U.S. states, alongside Hawaii. Alaska is the northernmost,"),
+           ((15, 140, 612, 165), "westernmost, and longitudinally, the easternmost state in the United States.[a] It is a"),
+           ((17, 171, 617, 189), "semi-exclave of the U.S., bordering the Canadian territory of Yukon and the province"),
+           ((17, 197, 631, 214), "of British Columbia to the east. It shares a western maritime border in the Bering Strait"),
+           ((16, 222, 584, 241), "with Russia's Chukotka Autonomous Okrug, and is closest U.S. state to another"),
+           ((17, 249, 616, 267), "continent (Asia). The Chukchi and Beaufort Seas of the Arctic Ocean lie to the north,"),
+           ((15, 269, 313, 294), "and the Pacific Ocean to the south.[5][6][7]"),
+           ((16, 318, 600, 337), "Alaska is the largest U.S. state by area—comprising more total area than the next")]
+    blocks = group_lines([Line(t, b, 0.99) for b, t in raw])
+    assert [len(b.lines) for b in blocks] == [2, 9, 1], [b.text[:40] for b in blocks]

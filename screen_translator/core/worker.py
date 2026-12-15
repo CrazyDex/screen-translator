@@ -232,6 +232,16 @@ class Worker(threading.Thread):
                 if t is _GAVE_UP:
                     return None  # картинка сменилась, пока ИИ думал, — сначала переводим новый экран
                 self._llm_errors = 0
+            except TimeoutError:
+                if llm.server.alive():
+                    # Видеокарта занята (распознавание, игра), длинный абзац не успел за отведённое время.
+                    # Это не сбой: оставляем быстрый перевод абзаца и идём дальше. Перезапуск ИИ здесь только
+                    # отнял бы ещё полминуты.
+                    log.warning("ИИ не успел перевести абзац (%d знаков) — остаётся быстрый перевод", len(b.text))
+                    continue
+                log.error("ИИ-переводчик не отвечает")
+                self._restart_llm(llm, "не отвечает")
+                return Result(list(blocks), res.monitor, res.area, res.ocr_ms, res.mt_ms, res.stats, [], holes=list(res.holes))
             except Exception as e:
                 log.error("ИИ-переводчик ответил ошибкой:\n%s", traceback.format_exc())
                 self._llm_errors += 1

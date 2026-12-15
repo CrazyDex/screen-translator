@@ -353,7 +353,8 @@ class LlmServer:
     def complete(self, prompt: str, n_predict: int, timeout: float | None = None) -> str:
         # Зависший ИИ не должен держать перевод минутами: на видеокарте абзац — секунды.
         if timeout is None:
-            timeout = 30 if self.device == "gpu" else 90
+            # Длинному абзацу — больше времени: на занятой видеокарте сотни слов не успевают за полминуты.
+            timeout = max(30.0, 20 + 0.1 * n_predict) if self.device == "gpu" else max(90.0, 60 + 0.3 * n_predict)
         body = json.dumps({"prompt": prompt, "n_predict": n_predict, "temperature": 0, "top_k": 1,
                            "stop": ["<end_of_turn>"], "cache_prompt": True}).encode()
         import http.client

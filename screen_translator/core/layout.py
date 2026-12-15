@@ -71,7 +71,13 @@ def _continues(prev: Line, nxt: Line) -> bool:
     if h <= 0 or prev.h <= 0:
         return False
     pitch = nxt.box[1] - prev.box[1]  # шаг строк: в абзаце ≈ высота строки, между кнопками заметно больше
-    if pitch > 1.4 * h or pitch < 0.5 * h:
+    # Строки прозы с общим левым краем (статья, книга): межстрочный интервал бывает и в полторы высоты
+    # рамки OCR, если в обеих строках нет хвостов букв, — абзац Википедии иначе резался на куски.
+    # Но если строка кончает предложение (и сноски «[10][11]» после точки), больший интервал — уже новый абзац.
+    ends = re.sub(r"(\[[^\]]{1,4}\])+$", "", prev.text.strip())[-1:] in ".!?:"
+    prose = len(prev.text.split()) >= 6 and len(nxt.text.split()) >= 3 \
+        and abs(nxt.box[0] - prev.box[0]) < 0.6 * h and not ends
+    if pitch > (1.6 if prose else 1.4) * h or pitch < 0.5 * h:
         return False
     if not 0.6 < nxt.h / prev.h < 1.65:  # другой размер шрифта (рамки OCR неточны: индексы, хвосты букв) — другой элемент интерфейса
         return False
@@ -93,6 +99,10 @@ def _continues(prev: Line, nxt: Line) -> bool:
     # Исключения — узкая колонка прозы (текст обтекает картинку): строка кончается служебным словом
     # («…on the» / «Kenai Peninsula») или следующая начинается с имени из нескольких слов
     # («…called the Alaska» / «Central Railroad began…»).
+    # Предложение кончилось, а следующая строка с заглавной и левее — новый абзац под отступом
+    # (пометка «This article is about…» над статьёй, цитата), а не красная строка.
+    if a[-1] in ".!?" and b[0].isupper() and prev.box[0] - nxt.box[0] > 0.6 * h:
+        return False
     if b[0].isupper() and a[-1].isalnum() and (len(a.split()) <= 7 or a[-1].isdigit()) \
             and not _prose_wrap(a, b):
         return False
