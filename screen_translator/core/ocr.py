@@ -22,6 +22,38 @@ def default_threads() -> int:
     return max(2, n // 2)
 
 
+# На ноутбуке DirectX первой отдаёт встроенную видеокарту (Intel/AMD), и распознавание шло на ней —
+# в разы медленнее, чем на игровой (RTX). Просим у DirectML самую мощную видеокарту.
+_DML_FAST = {"performance_preference": "high_performance", "device_filter": "gpu"}
+
+
+class _DmlChoice:
+    """На время создания движков подставить настройки DirectML (rapidocr сам их передать не умеет)."""
+
+    def __init__(self, cfg: dict | None):
+        self.cfg = cfg
+        self._old = None
+
+    def __enter__(self):
+        if self.cfg is None:
+            return self
+        try:
+            from rapidocr.inference_engine.onnxruntime import provider_config as pc
+            self._pc = pc
+            self._old = pc.ProviderConfig.dml_ep_cfg
+            cfg = dict(self.cfg)
+            pc.ProviderConfig.dml_ep_cfg = lambda _self: dict(cfg)
+        except Exception as e:  # noqa: BLE001
+            log.debug("выбор видеокарты для DirectML недоступен: %s", e)
+            self._old = None
+        return self
+
+    def __exit__(self, *exc):
+        if self._old is not None:
+            self._pc.ProviderConfig.dml_ep_cfg = self._old
+        return False
+
+
 class Ocr:
     def __init__(self, gpu: str = "auto", threads: int = 0):
         from rapidocr import RapidOCR
@@ -35,14 +67,21 @@ class Ocr:
         }
         self.device = "cpu"
         self.engine = None
+        self._dml_cfg = None
         if gpu in ("auto", "on") and _dml_available():
-            try:
-                self.engine = RapidOCR(params={**base, "EngineConfig.onnxruntime.use_dml": True})
-                self.engine(np.zeros((64, 256, 3), np.uint8))  # проверка, что DirectML поднялся
-                self.device = "gpu"
-            except Exception as e:
-                log.warning("Распознавание на видеокарте не запустилось (%s), работаю на процессоре", e)
-                self.engine = None
+            for cfg in (_DML_FAST, None):  # старый onnxruntime не знает выбора видеокарты — тогда как раньше
+                try:
+                    with _DmlChoice(cfg):
+                        self.engine = RapidOCR(params={**base, "EngineConfig.onnxruntime.use_dml": True})
+                    self.engine(np.zeros((64, 256, 3), np.uint8))  # проверка, что DirectML поднялся
+                    self.device = "gpu"
+                    self._dml_cfg = cfg
+                    break
+                except Exception as e:
+                    log.warning("Распознавание на видеокарте не запустилось (%s)", e)
+                    self.engine = None
+            if self.engine is None:
+                log.warning("Работаю на процессоре")
         if self.engine is None:
             self.engine = RapidOCR(params=base)
         # Вторая модель — только для строк (восточнославянские языки + латиница). Основная модель не знает
@@ -60,7 +99,8 @@ class Ocr:
                       "Rec.model_type": ModelType.MOBILE}
             if dml:
                 params["EngineConfig.onnxruntime.use_dml"] = True
-            self._ru_rec = RapidOCR(params=params)._load_rec_model()
+            with _DmlChoice(getattr(self, "_dml_cfg", None) if dml else None):
+                self._ru_rec = RapidOCR(params=params)._load_rec_model()
         except Exception as e:
             self._ru_rec = None
             log.warning("Модель для русского текста не загрузилась (%s): русские строки отсеиваю по буквам", e)

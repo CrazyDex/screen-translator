@@ -12,6 +12,8 @@ import queue
 import threading
 import time
 import traceback
+
+import numpy as np
 from dataclasses import dataclass
 from typing import Callable
 
@@ -352,6 +354,8 @@ class Worker(threading.Thread):
             next_tick = time.monotonic() + self.spec.interval_ms / 1000
             try:
                 unstable = self._step(grabber, force, unstable)
+                if unstable >= 3:  # идёт видео: следующий кадр сразу, субтитр держится секунды
+                    next_tick = min(next_tick, time.monotonic() + 0.15)
             except Exception as e:
                 log.error("Ошибка в цикле перевода:\n%s", traceback.format_exc())
                 self.on_status("error", f"Ошибка при переводе: {e}")
@@ -479,6 +483,7 @@ class Worker(threading.Thread):
             self.on_status("ready", "Экран снова виден")
         thumb = thumbnail(frame.bgr)
         area = (frame.left, frame.top, frame.bgr.shape[1], frame.bgr.shape[0])
+        self._prev_thumb = self._last_thumb  # кадр шага назад: по разнице видно, где идёт видео
         lens = self._focus_box(area)
         need_lens = lens is not None and not self._covered(lens, area, thumb)
         moving = unstable >= 3  # картинка меняется всё время (видео, игра): ждать, пока устоится, бесполезно
@@ -555,7 +560,7 @@ class Worker(threading.Thread):
             self._skip_recall = True
 
     # --- видео: только полоса субтитров ---
-    def _video_plan(self, plan, area, frame):
+    def _video_plan(self, plan, area, frame, thumb=None):
         """Идёт видео: вместо всего видео (или экрана) распознаём полосу, где были субтитры. Раз в несколько
         шагов и когда полоса пустеет, смотрим всё видео целиком — вдруг текст появился в другом месте."""
         if not self._moving:
@@ -567,19 +572,26 @@ class Worker(threading.Thread):
         w, h = area[2], area[3]
         crops = list(plan[0]) if plan else []
         big = max(crops, key=lambda c: (c[2] - c[0]) * (c[3] - c[1])) if crops else (0, 0, w, h)
-        vid = (big[0] + fl, big[1] + ft, big[2] + fl, big[3] + ft)
         band = self._band
-        self._video = vid
-        inside = band is not None and vid[0] <= band[0] + 8 and vid[1] <= band[1] + 8 \
-            and vid[2] >= band[2] - 8 and vid[3] >= band[3] - 8
-        if not inside or self._band_steps >= 5:
+        if band is None or self._band_steps >= 5 or self._video is None:
+            # Смотрим всё, что меняется: там видео; полосу ищем по его нижней части.
+            vid = self._moving_rect(area, thumb)
+            self._video = vid if vid is not None else (big[0] + fl, big[1] + ft, big[2] + fl, big[3] + ft)
+            log.debug("видео на экране: %s (по движению: %s)", self._video, vid)
             self._band_steps = 0
             self._band_scan = True
             return plan
+        vid = self._video
         self._band_steps += 1
         self._band_scan = False
         others = [c for c in crops if c is not big]
-        keep = list(plan[1]) if plan else []
+        bc = (band[0] - fl, band[1] - ft, band[2] - fl, band[3] - ft)
+        final = [bc] + others
+
+        def under(box):  # абзац попадает в распознаваемый кусок — его заменит новый перевод
+            return any(box[0] - fl < c[2] and box[2] - fl > c[0] and box[1] - ft < c[3] and box[3] - ft > c[1]
+                       for c in final)
+        keep = [b for b in (plan[1] if plan else []) if not under(b.box)]
         with self._shown_lock:
             base = self._base_result
             if base is not None and self._base_area == area:
@@ -587,18 +599,42 @@ class Worker(threading.Thread):
                 for b in base.blocks:  # текст на самом видео вне полосы (слайд, надпись) остаётся как был
                     x0, y0, x1, y1 = b.box
                     if id(b) not in ids and vid[0] <= x0 and vid[1] <= y0 and x1 <= vid[2] and y1 <= vid[3] \
-                            and not (y0 < band[3] and y1 > band[1]):
+                            and not under(b.box):
                         keep.append(b)
-        bc = (band[0] - fl, band[1] - ft, band[2] - fl, band[3] - ft)
-        return [bc] + others, keep, list(plan[2]) if plan else []
+        return final, keep, list(plan[2]) if plan else []
+
+    def _moving_rect(self, area, thumb):
+        """Рамка видео на экране: самое большое место, которое меняется от кадра к кадру. Сравниваем с тем,
+        что видел сторож или прошлый шаг, — это доли секунды назад."""
+        import cv2
+
+        old = getattr(self, "_prev_thumb", None)
+        if thumb is None or old is None or old.shape != thumb.shape:
+            return None
+        m = changed_cells(old, thumb).astype(np.uint8)
+        if not m.any():
+            return None
+        m = cv2.dilate(m, np.ones((3, 3), np.uint8))
+        n, _, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+        if n < 2:
+            return None
+        i = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+        x, y, cw, ch = (int(v) for v in stats[i, :4])
+        left, top, w, h = area
+        r = (left + x * 10, top + y * 10, left + min(w, (x + cw) * 10), top + min(h, (y + ch) * 10))
+        if (r[2] - r[0]) < 200 or (r[3] - r[1]) < 120:
+            return None  # мелкая анимация, а не видео
+        return r
 
     def _learn_band(self, res) -> None:
         if not self._moving or self._video is None:
             return
         v = self._video
         vh = v[3] - v[1]
+        # только что распознанное (а не оставленное с прошлых кадров) — в нижней части видео
+        zone = v if self._band_scan or self._band is None else self._band
         subs = [b for b in res.blocks if v[0] <= b.box[0] and b.box[2] <= v[2] and b.box[3] <= v[3] + 2
-                and b.box[1] >= v[1] + 0.55 * vh]
+                and b.box[1] >= v[1] + 0.55 * vh and zone[1] <= b.box[1] and b.box[3] <= zone[3] + 2]
         if subs:
             y0, y1 = min(b.box[1] for b in subs), max(b.box[3] for b in subs)
             pad = max(40, (y1 - y0) * 0.8)
@@ -719,7 +755,7 @@ class Worker(threading.Thread):
             seen = ex
         else:
             seen = (area[0], area[1], area[0] + area[2], area[1] + area[3])
-            plan = self._video_plan(plan, area, frame)
+            plan = self._video_plan(plan, area, frame, thumb)
         self._seen = self._seen[-11:] + [(seen, thumb, area)]
         if plan is not None:
             crops, keep, holes = plan
