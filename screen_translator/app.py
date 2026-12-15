@@ -175,7 +175,12 @@ def run_gui(args) -> int:
             sock.write(b"show")
             sock.flush()
             sock.waitForBytesWritten(300)
-            return 0
+            # Работающая копия отвечает «ok». Нет ответа — она как раз закрывается (или зависла): запускаемся
+            # сами, иначе запуск сразу после выхода молча ничего не делал.
+            if sock.waitForReadyRead(2000) and bytes(sock.readAll().data()).startswith(b"ok"):
+                return 0
+            log.warning("Прошлая копия программы не отвечает — запускаюсь заново")
+            sock.abort()
     mutex = _win_mutex("ScreenTranslatorRunning")  # установщик обновления ждёт, пока он не исчезнет
 
     class Bridge(QObject):
@@ -1123,6 +1128,10 @@ def run_gui(args) -> int:
         # ----- выход -----
         def quit(self) -> None:
             try:
+                server.close()  # новый запуск во время выхода не должен «показывать окно» закрывающейся копии
+            except Exception:  # noqa: BLE001
+                pass
+            try:
                 self.hotkeys.stop()
                 if self.worker:
                     self.worker.stop()
@@ -1140,7 +1149,12 @@ def run_gui(args) -> int:
     def on_conn():
         c = server.nextPendingConnection()
         if c:
-            c.readyRead.connect(lambda: (c.readAll(), ctl.show_window()))
+            def reply():
+                c.readAll()
+                c.write(b"ok")
+                c.flush()
+                ctl.show_window()
+            c.readyRead.connect(reply)
     server.newConnection.connect(on_conn)
 
     # Метка «программа работает»: если при запуске она уже есть, прошлый раз программа не закрылась
