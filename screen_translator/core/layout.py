@@ -77,7 +77,11 @@ def _continues(prev: Line, nxt: Line) -> bool:
     ends = re.sub(r"(\[[^\]]{1,4}\])+$", "", prev.text.strip())[-1:] in ".!?:"
     prose = len(prev.text.split()) >= 6 and len(nxt.text.split()) >= 3 \
         and abs(nxt.box[0] - prev.box[0]) < 0.6 * h and not ends
-    if pitch > (1.6 if prose else 1.4) * h or pitch < 0.5 * h:
+    # Высота для шага строк: рамку строки со сносками «[10][11]» или хвостами букв раздувает, по ней шаг до
+    # следующего абзаца казался обычным межстрочным — первая строка нового абзаца прилипала к прошлому.
+    # Важно только после конца предложения: там и начинается новый абзац.
+    hp = max(min(prev.h, nxt.h), 0.75 * h) if ends else h
+    if pitch > (1.6 if prose else 1.4) * hp or pitch < 0.5 * h:
         return False
     if not 0.6 < nxt.h / prev.h < 1.65:  # другой размер шрифта (рамки OCR неточны: индексы, хвосты букв) — другой элемент интерфейса
         return False
@@ -89,6 +93,8 @@ def _continues(prev: Line, nxt: Line) -> bool:
         return False
     if not _WORD.search(a) or not _WORD.search(b):  # «467 mi», «752 km», «+15» — не часть абзаца
         return False
+    if len(a.split()) <= 2 and len(b.split()) <= 2 and not b[0].islower():
+        return False  # «Standard» / «Large» — пункты настроек одно под другим, а не перенос
     if _LIST_ITEM.match(b):  # «3.1. Using…», «• пункт», «- пункт» — новый пункт списка
         return False
     if _is_caps(a) != _is_caps(b):  # ЗАГОЛОВОК над обычным текстом
@@ -167,7 +173,7 @@ def _join_row_pieces(blocks: list[Block]) -> list[Block]:
                 ov = min(py1, ly1) - max(py0, ly0)
                 if ov < 0.6 * min(piece.h, ln.h) or not 0.75 < piece.h / max(ln.h, 1.0) < 1.33:
                     continue
-                if 0 <= px0 - lx1 < 2.5 * max(piece.h, ln.h):
+                if -0.6 * min(piece.h, ln.h) <= px0 - lx1 < 2.5 * max(piece.h, ln.h) and px0 > lx0 + 0.5 * (lx1 - lx0):
                     host = (a, i)
                     break
             if host:
