@@ -836,6 +836,7 @@ def run_gui(args) -> int:
                               "hide": s.hk_hide, "display": s.hk_display, "hold": s.hk_hold, "lens": s.hk_lens})
 
         def _on_hotkey(self, name: str) -> None:
+            log.debug("клавиша: %s", name)
             if self.window and hasattr(self.window, "on_key_fired"):
                 try:
                     self.window.on_key_fired(name)  # проверка клавиши в настройках: «работает»

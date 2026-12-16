@@ -141,6 +141,13 @@ class HotkeyManager:
 
         table: dict[tuple[int, int], str] = {}
         down: set[int] = set()
+        # Когда клавишу последний раз видели нажатой (время из события, мс). Отпускание может потеряться:
+        # под нагрузкой Windows пропускает перехват, если он ответил дольше таймаута. Тогда клавиша навсегда
+        # считалась «зажатой»: её нажатия глотались как автоповтор — горячая клавиша переставала работать,
+        # а буква (L в Ctrl+Alt+L) не печаталась. Автоповтор идёт каждые 30–500 мс, поэтому нажатие после
+        # паузы больше секунды или без нужных Ctrl/Alt — это новое нажатие, а не автоповтор.
+        seen: dict[int, int] = {}
+        down_mods: dict[int, int] = {}
         singles: dict[int, str] = {}   # одиночная клавиша → имя привязки ("hold", "lens")
         sdown: set[int] = set()
         # Для проверки на живом экране: принимать и нажатия от программ (иначе их не отличить от игры-бота)
@@ -166,7 +173,9 @@ class HotkeyManager:
                     name = singles.get(vk)
                     if name and (injected_ok or not (kb.flags & 0x10)) and not mods_now():  # 0x10 — от программы
                         if wparam in (0x100, 0x104):
-                            if vk not in sdown:          # автоповтор зажатой клавиши не считаем
+                            fresh = vk not in sdown or kb.time - seen.get(vk, 0) > 1000
+                            seen[vk] = kb.time
+                            if fresh:                    # автоповтор зажатой клавиши не считаем
                                 sdown.add(vk)
                                 self._fire(name)
                         elif wparam in (0x101, 0x105):
@@ -180,11 +189,17 @@ class HotkeyManager:
                             self._fire("hold_up")
                         return 1
                     if wparam in (0x100, 0x104):        # WM_KEYDOWN, WM_SYSKEYDOWN
+                        mods = mods_now()
                         if vk in down:
-                            return 1                     # автоповтор зажатой клавиши — тоже не пускаем в игру
-                        name = table.get((mods_now(), vk))
+                            if mods == down_mods.get(vk) and kb.time - seen.get(vk, 0) <= 1000:
+                                seen[vk] = kb.time
+                                return 1                 # автоповтор зажатой клавиши — тоже не пускаем в игру
+                            down.discard(vk)             # отпускание потерялось — это новое нажатие
+                        name = table.get((mods, vk))
                         if name:
                             down.add(vk)
+                            down_mods[vk] = mods
+                            seen[vk] = kb.time
                             self._fire(name)
                             return 1
                     elif wparam in (0x101, 0x105) and vk in down:  # отпускание той же клавиши
