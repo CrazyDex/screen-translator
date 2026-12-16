@@ -323,9 +323,9 @@ class LlmServer:
             args += ["--device", dev[0], "-ngl", "99"]
             self.device, self.device_name = "gpu", dev[1]
         else:
-            args += ["-ngl", "0"]
-            if self.gpu != "off":
-                args += ["--device", "none"]
+            # «На процессоре» — совсем без видеокарты: иначе llama.cpp всё равно поднимает Vulkan и считает
+            # часть на ней (на ноутбуке с перегревающейся видеокартой это выключало компьютер).
+            args += ["-ngl", "0", "--device", "none"]
         self.port = _free_port()
         args += ["--port", str(self.port)]
         paths.data_dir().mkdir(parents=True, exist_ok=True)

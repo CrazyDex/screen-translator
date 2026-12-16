@@ -194,7 +194,14 @@ def same_letters(box, area, old_gray: np.ndarray, new_gray: np.ndarray) -> bool:
     na, nb = int(a.sum()), int(b.sum())
     if na == 0 or nb == 0:
         return False
-    return (a & db).sum() / na > 0.85 and (b & da).sum() / nb > 0.85
+    if not ((a & db).sum() / na > 0.85 and (b & da).sum() / nb > 0.85):
+        return False
+    # Допуск в пиксель прощает слишком много мелкому плотному тексту: другой адрес в строке браузера
+    # или другая надпись в поле поиска проходили за «те же буквы», и старый перевод висел на новой
+    # странице. Сами буквы должны совпасть и по яркости: там, где буква была или стала, пиксели почти те же.
+    u = a | b
+    diff = np.abs(old_gray[y0:y1, x0:x1].astype(np.int16) - new_gray[y0:y1, x0:x1].astype(np.int16))
+    return float((diff[u] > 50).mean()) < 0.2
 
 
 def _touched(box, mask, left: int, top: int, step: int) -> bool:

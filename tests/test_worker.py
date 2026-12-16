@@ -285,3 +285,27 @@ def test_when_video_stops_the_whole_screen_is_recognized_once():
     finally:
         w.stop()
         w.join(3)
+
+
+def test_different_text_of_the_same_shape_is_not_the_same_letters():
+    """Заголовок вкладки «Alaska - Wikipedia» сменился на «Alaska — Википедия»: перевод старого не должен остаться."""
+    import pytest
+    from PIL import Image, ImageDraw, ImageFont
+    from screen_translator.core.engine import same_letters
+    try:
+        f = ImageFont.truetype("segoeui.ttf", 15)
+    except OSError:
+        pytest.skip("нет шрифта Segoe UI")
+
+    def img(text):
+        im = Image.new("L", (900, 24), 255)
+        ImageDraw.Draw(im).text((2, 2), text, fill=40, font=f)
+        return np.array(im.resize((450, 12)))
+
+    def same(a, b):
+        w = int(max(f.getlength(a), f.getlength(b))) + 4
+        return same_letters((0, 0, w, 24), (0, 0, 900, 24), img(a), img(b))
+
+    assert same("Search Wikipedia", "Search Wikipedia")
+    assert not same("Alaska - Wikipedia", "Alaska — Википедия")
+    assert not same("Search Wikipedia", "Проверка URL в ресурсе")
