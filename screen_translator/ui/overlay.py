@@ -366,8 +366,8 @@ class Overlay(QWidget):
 
     def _paint_over(self, p: QPainter, blocks: list[Block]) -> None:
         bounds = self._bounds()
-        rects = make_room([self.to_local(b.box) for b in blocks],
-                          [[self.to_local(ln.box) for ln in b.lines] for b in blocks])
+        orig = [self.to_local(b.box) for b in blocks]
+        rects = make_room(orig, [[self.to_local(ln.box) for ln in b.lines] for b in blocks])
         sizes = even_sizes([source_px([(ln.text, (ln.box[2] - ln.box[0]) / self._dpr) for ln in b.lines],
                                       b.line_h / self._dpr) for b in blocks],
                            [len(b.text) for b in blocks])
@@ -383,9 +383,20 @@ class Overlay(QWidget):
                 fh = QFontMetricsF(plan.font).height()
                 if fh > plan.rect.height():
                     plan.rect.adjust(0, -(fh - plan.rect.height()) / 2, 0, (fh - plan.rect.height()) / 2)
-            plans.append((b, plan, line_h, clip))
+            # Рамку сузили из-за всплывшего окна: строки абзаца ниже (выше) окна всё равно закрываем целиком,
+            # иначе их хвосты торчат по-английски справа от перевода.
+            rest = None
+            if orig[i] != rects[i]:
+                rest = QPainterPath()
+                rest.addRect(orig[i])
+                for j, o in enumerate(orig):
+                    if j != i and len(blocks[j].lines) >= 2 and o.intersects(orig[i]):
+                        cut = QPainterPath()
+                        cut.addRect(o.adjusted(-8, -8, 8, 8))
+                        rest = rest.subtracted(cut)
+            plans.append((b, plan, line_h, clip, rest))
         # Сначала все плашки, потом весь текст: иначе плашка соседней надписи срезает буквы.
-        for b, plan, line_h, clip in plans:
+        for b, plan, line_h, clip, rest in plans:
             if clip is not None:
                 p.setClipRegion(clip)
             else:
@@ -395,8 +406,10 @@ class Overlay(QWidget):
             path = QPainterPath()
             pad = max(2.0, line_h * 0.14)  # плашка чуть больше рамки OCR: хвосты букв и сглаживание
             path.addRoundedRect(plan.rect.adjusted(-pad - 1, -pad, pad + 1, pad), 4, 4)
+            if rest is not None:
+                path = path.united(rest)
             p.fillPath(path, bg)
-        for b, plan, _, clip in plans:
+        for b, plan, _, clip, _ in plans:
             if clip is not None:
                 p.setClipRegion(clip)
             else:
