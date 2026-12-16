@@ -66,9 +66,11 @@ class Engine:
                 widened = False
                 # Строка, обрезанная краем куска, значит, что кусок прошёл по тексту (например, закрылось
                 # окно, под которым был абзац). Расширяем кусок в ту сторону и распознаём ещё раз.
-                for _ in range(3):
+                # Расширяем до трёх раз и после последнего расширения распознаём ещё раз: раньше после третьего
+                # расширения строки у края просто выбрасывались, и низ абзаца оставался без перевода.
+                for attempt in range(4):
                     part = self.ocr(np.ascontiguousarray(frame.bgr[y0:y1, x0:x1]), min_score=min_score)
-                    good, cut = [], set()
+                    good, cut, edge = [], set(), []
                     for ln in part:
                         a, b, c, d = ln.box
                         sides = {s for s, hit in (("l", a <= 2 and x0 > 0), ("t", b <= 2 and y0 > 0),
@@ -78,9 +80,13 @@ class Engine:
                             # хвостик строки у края (текст рядом с подсказкой) не расширяет кусок
                             if c - a > 150:
                                 cut |= sides
+                                edge.append(ln)
                         else:
                             good.append(ln)
                     if not cut:
+                        break
+                    if attempt == 3:  # расширять дальше некуда: берём и строки у края, лучше так, чем без перевода
+                        good += edge
                         break
                     x0, x1 = max(0, x0 - 400) if "l" in cut else x0, min(W, x1 + 400) if "r" in cut else x1
                     y0, y1 = max(0, y0 - 60) if "t" in cut else y0, min(H, y1 + 60) if "b" in cut else y1
@@ -265,7 +271,8 @@ def plan_crop(blocks: list[Block], area: tuple[int, int, int, int], old_thumb: n
     for b in blocks:
         (gone if any(hits(b.box, r) for r in rects) and _touched(b.box, mask, left, top, step) else keep).append(b)
     # Убранный абзац распознаём целиком, даже если сменилась только его часть: иначе строки за краем куска
-    # пропадали (первая строка абзаца переводилась отдельно, остальные оставались без перевода). Кусок,
+    # пропадали (первая строка абзаца переводилась отдельно, остальные оставались без перевода; подсказка
+    # по ссылке закрыла середину абзаца — его строки ниже подсказки оставались без перевода). Кусок,
     # выросший до абзаца, может задеть соседние абзацы — их тоже распознаём заново, а не оставляем дважды.
     grew = bool(gone)
     while grew:
@@ -273,11 +280,6 @@ def plan_crop(blocks: list[Block], area: tuple[int, int, int, int], old_thumb: n
         for b in gone:
             r = next((r for r in rects if hits(b.box, r)), None)
             if r is None:
-                continue
-            # Только если сменились целые строки абзаца (кусок во всю его ширину: прокрутка, новый текст).
-            # Окно, всплывшее поверх части абзаца, — не повод распознавать весь абзац вместе с окном.
-            bw = max(1.0, b.box[2] - b.box[0])
-            if min(r[2], b.box[2] - left) - max(r[0], b.box[0] - left) < 0.9 * bw:
                 continue
             nr = [max(0, min(r[0], int(b.box[0] - left) - margin)), max(0, min(r[1], int(b.box[1] - top) - margin)),
                   min(w, max(r[2], int(b.box[2] - left) + margin)), min(h, max(r[3], int(b.box[3] - top) + margin))]

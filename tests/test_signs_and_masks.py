@@ -97,7 +97,8 @@ def test_plan_crop_popup_only():
     assert keep == [far]
     assert len(crops) == 2
     x0, y0, x1, y1 = max(crops, key=lambda r: (r[2] - r[0]) * (r[3] - r[1]))
-    assert x0 <= 600 and x1 >= 900 and y0 <= 300 and y1 >= 500 and x1 - x0 < 360
+    # подсказка и абзац под ней целиком (строки абзаца рядом с подсказкой распознаются заново), не больше
+    assert x0 <= 550 and x1 >= 1000 and y0 <= 280 and y1 >= 500 and x1 - x0 < 500 and y1 - y0 < 280
     scrolled = np.roll(img, 0, axis=0); scrolled[:, :] = 0
     assert plan_crop([hit, far], (0, 0, 1600, 1000), old, thumbnail(scrolled)) is None
 

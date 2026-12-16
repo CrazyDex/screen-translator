@@ -66,6 +66,9 @@ def _is_caps(t: str) -> bool:
     return len(letters) >= 3 and all(c.isupper() for c in letters)
 
 
+_ABBR_END = re.compile(r"(?:\b[A-Z]\.){2,}$|\b(?:e\.g|i\.e|etc|vs|Mr|Mrs|Ms|Dr|St|No|approx)\.$")
+
+
 def _continues(prev: Line, nxt: Line) -> bool:
     h = max(prev.h, nxt.h)
     if h <= 0 or prev.h <= 0:
@@ -74,7 +77,9 @@ def _continues(prev: Line, nxt: Line) -> bool:
     # Строки прозы с общим левым краем (статья, книга): межстрочный интервал бывает и в полторы высоты
     # рамки OCR, если в обеих строках нет хвостов букв, — абзац Википедии иначе резался на куски.
     # Но если строка кончает предложение (и сноски «[10][11]» после точки), больший интервал — уже новый абзац.
-    ends = re.sub(r"(\[[^\]]{1,4}\])+$", "", prev.text.strip())[-1:] in ".!?:"
+    tail = re.sub(r"(\[[^\]]{1,4}\])+$", "", prev.text.strip())
+    # «…the smallest economies. U.S.» + «Armed Forces…»: точка сокращения (U.S., D.C., e.g.) — не конец предложения.
+    ends = tail[-1:] in ".!?:" and not _ABBR_END.search(tail)
     prose = len(prev.text.split()) >= 6 and len(nxt.text.split()) >= 3 \
         and abs(nxt.box[0] - prev.box[0]) < 0.6 * h and not ends
     # Высота для шага строк: рамку строки со сносками «[10][11]» или хвостами букв раздувает, по ней шаг до
