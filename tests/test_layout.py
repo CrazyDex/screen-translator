@@ -66,3 +66,11 @@ def test_wikipedia_lead_is_one_paragraph_and_the_hatnote_is_separate():
            ((16, 318, 600, 337), "Alaska is the largest U.S. state by area—comprising more total area than the next")]
     blocks = group_lines([Line(t, b, 0.99) for b, t in raw])
     assert [len(b.lines) for b in blocks] == [2, 9, 1], [b.text[:40] for b in blocks]
+
+
+def test_address_bar_does_not_join_the_bookmark_below():
+    from screen_translator.core.layout import Line, group_lines
+    blocks = group_lines([Line("en.wikipedia.org/wiki/Alaska", (153, 54, 335, 74)),
+                          Line("vpn-meshock bookmarks", (153, 80, 300, 101))])
+    assert len(blocks) == 2
+

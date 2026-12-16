@@ -66,6 +66,7 @@ def _is_caps(t: str) -> bool:
     return len(letters) >= 3 and all(c.isupper() for c in letters)
 
 
+_URLISH = re.compile(r"^(?:https?://)?(?:[\w-]+\.)+[a-z]{2,6}(?:[/?#]\S*)?$", re.IGNORECASE)
 _ABBR_END = re.compile(r"(?:\b[A-Z]\.){2,}$|\b(?:e\.g|i\.e|etc|vs|Mr|Mrs|Ms|Dr|St|No|approx)\.$")
 
 
@@ -98,6 +99,8 @@ def _continues(prev: Line, nxt: Line) -> bool:
         return False
     if not _WORD.search(a) or not _WORD.search(b):  # «467 mi», «752 km», «+15» — не часть абзаца
         return False
+    if _URLISH.match(a) or _URLISH.match(b):
+        return False  # строка адреса браузера — не начало абзаца (под ней закладки, вкладки)
     if len(a.split()) <= 2 and len(b.split()) <= 2 and not b[0].islower():
         return False  # «Standard» / «Large» — пункты настроек одно под другим, а не перенос
     if _LIST_ITEM.match(b):  # «3.1. Using…», «• пункт», «- пункт» — новый пункт списка
