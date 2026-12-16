@@ -74,3 +74,10 @@ def test_address_bar_does_not_join_the_bookmark_below():
                           Line("vpn-meshock bookmarks", (153, 80, 300, 101))])
     assert len(blocks) == 2
 
+
+def test_two_line_centered_subtitle_with_capital_is_one_block():
+    from screen_translator.core.layout import Line, group_lines
+    blocks = group_lines([Line("He simply added a hundred random", (374, 814, 852, 855)),
+                          Line("Russian speakers on Skype as friends,", (358, 850, 867, 892))])
+    assert len(blocks) == 1
+

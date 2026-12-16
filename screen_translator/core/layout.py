@@ -117,6 +117,11 @@ def _continues(prev: Line, nxt: Line) -> bool:
     # (пометка «This article is about…» над статьёй, цитата), а не красная строка.
     if a[-1] in ".!?" and b[0].isupper() and prev.box[0] - nxt.box[0] > 0.6 * h:
         return False
+    # Субтитр в две строки по центру: «He simply added a hundred random» / «Russian speakers on Skype…» —
+    # перенос перед словом с заглавной, а не список. Строки длинные, первая без точки в конце.
+    if b[0].isupper() and a[-1].isalpha() and len(a.split()) >= 4 and len(b.split()) >= 3 \
+            and _same_center(prev, nxt) and abs(prev.box[0] - nxt.box[0]) > 0.15 * h:
+        return -3 * h < nxt.box[0] - prev.box[0] < 3 * h
     if b[0].isupper() and a[-1].isalnum() and (len(a.split()) <= 7 or a[-1].isdigit()) \
             and not _prose_wrap(a, b):
         return False
