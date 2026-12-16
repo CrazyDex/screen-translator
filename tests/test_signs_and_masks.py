@@ -194,3 +194,22 @@ def test_subtitle_over_moving_video_is_not_stale():
     assert stale_blocks([sub], area, thumbnail(a), thumbnail(b)) == [0]  # без букв — «сменилось»
     assert stale_blocks([sub], area, thumbnail(a), thumbnail(b), old_gray=small_gray(a), new_gray=small_gray(b)) == []
     assert stale_blocks([sub], area, thumbnail(a), thumbnail(c), old_gray=small_gray(a), new_gray=small_gray(c)) == [0]
+
+
+def test_plan_crop_takes_the_whole_paragraph_whose_lines_changed():
+    """Сменились верхние строки абзаца во всю ширину: распознаём абзац целиком, а не только его верх
+    (иначе первая строка переводилась отдельно, а остальные оставались без перевода)."""
+    import numpy as np
+    from screen_translator.core.capture import thumbnail
+    from screen_translator.core.engine import plan_crop
+    from screen_translator.core.layout import Block, Line
+    img = np.full((1000, 1600, 3), 255, np.uint8)
+    old = thumbnail(img)
+    ch = img.copy()
+    ch[600:700, 400:1000] = 60  # сменились две верхние строки абзаца
+    para = Block([Line("first line of the paragraph", (420, 640, 980, 660)),
+                  Line("second line", (420, 666, 980, 686)), Line("third line", (420, 692, 980, 712)),
+                  Line("fourth line at the bottom", (420, 718, 980, 738))])
+    crops, keep, holes = plan_crop([para], (0, 0, 1600, 1000), old, thumbnail(ch))
+    assert keep == []
+    assert any(c[1] <= 640 and c[3] >= 738 for c in crops), crops

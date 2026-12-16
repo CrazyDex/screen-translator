@@ -264,6 +264,31 @@ def plan_crop(blocks: list[Block], area: tuple[int, int, int, int], old_thumb: n
     keep, gone = [], []
     for b in blocks:
         (gone if any(hits(b.box, r) for r in rects) and _touched(b.box, mask, left, top, step) else keep).append(b)
+    # Убранный абзац распознаём целиком, даже если сменилась только его часть: иначе строки за краем куска
+    # пропадали (первая строка абзаца переводилась отдельно, остальные оставались без перевода). Кусок,
+    # выросший до абзаца, может задеть соседние абзацы — их тоже распознаём заново, а не оставляем дважды.
+    grew = bool(gone)
+    while grew:
+        grew = False
+        for b in gone:
+            r = next((r for r in rects if hits(b.box, r)), None)
+            if r is None:
+                continue
+            # Только если сменились целые строки абзаца (кусок во всю его ширину: прокрутка, новый текст).
+            # Окно, всплывшее поверх части абзаца, — не повод распознавать весь абзац вместе с окном.
+            bw = max(1.0, b.box[2] - b.box[0])
+            if min(r[2], b.box[2] - left) - max(r[0], b.box[0] - left) < 0.9 * bw:
+                continue
+            nr = [max(0, min(r[0], int(b.box[0] - left) - margin)), max(0, min(r[1], int(b.box[1] - top) - margin)),
+                  min(w, max(r[2], int(b.box[2] - left) + margin)), min(h, max(r[3], int(b.box[3] - top) + margin))]
+            if nr != r:
+                r[:] = nr
+                grew = True
+        if grew:
+            moved = [b for b in keep if any(hits(b.box, r) for r in rects)]
+            if moved:
+                keep = [b for b in keep if b not in moved]
+                gone += moved
     if sum((r[2] - r[0]) * (r[3] - r[1]) for r in rects) > max_part * w * h:
         return None
     return [tuple(r) for r in rects], keep, rest + [tuple(b.box) for b in gone] + [tuple(b) for b in hidden]
