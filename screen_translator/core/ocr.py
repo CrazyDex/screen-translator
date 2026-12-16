@@ -64,6 +64,12 @@ class Ocr:
             "Global.log_level": "warning",
             "EngineConfig.onnxruntime.intra_op_num_threads": threads,
             "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+            # По умолчанию поиск строк растягивает картинку так, чтобы её МЕНЬШАЯ сторона была 736 точек.
+            # Полоса субтитров 1190×160 раздувалась до 5400×736: на процессоре 3–5 с вместо 0,4 с, а строка
+            # субтитра рвалась на куски («is t» + «that» + «we simply»). Кусок экрана распознаём в его
+            # настоящем размере, как и весь экран, — уменьшаем только картинки больше 4096 точек.
+            "Det.limit_type": "max",
+            "Det.limit_side_len": 4096,
         }
         self.device = "cpu"
         self.engine = None
