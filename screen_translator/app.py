@@ -50,7 +50,11 @@ def setup_logging(verbose: bool = False) -> None:
         import faulthandler
         paths.data_dir().mkdir(parents=True, exist_ok=True)
         _crash_file = open(paths.data_dir() / "crash.log", "a", encoding="utf-8")
-        faulthandler.enable(_crash_file, all_threads=True)
+        # Только текущий поток. На Windows faulthandler срабатывает и на безобидные исключения, которые
+        # система сама обрабатывает (COM: 0x8001010D при показе уведомления в трее). Обход стеков ВСЕХ потоков
+        # в этот момент читает кадры, которые другие потоки как раз меняют, — и сам ронял программу
+        # через 2–3 секунды после запуска (как раз когда показывается уведомление).
+        faulthandler.enable(_crash_file, all_threads=False)
     except Exception:
         pass
 
