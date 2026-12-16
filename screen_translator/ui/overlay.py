@@ -366,7 +366,8 @@ class Overlay(QWidget):
 
     def _paint_over(self, p: QPainter, blocks: list[Block]) -> None:
         bounds = self._bounds()
-        rects = [self.to_local(b.box) for b in blocks]
+        rects = make_room([self.to_local(b.box) for b in blocks],
+                          [[self.to_local(ln.box) for ln in b.lines] for b in blocks])
         sizes = even_sizes([source_px([(ln.text, (ln.box[2] - ln.box[0]) / self._dpr) for ln in b.lines],
                                       b.line_h / self._dpr) for b in blocks],
                            [len(b.text) for b in blocks])
@@ -539,6 +540,29 @@ def source_px(lines: list[tuple[str, float]], line_h: float) -> float:
     return max(8.0, by_h)
 
 
+def make_room(rects: list[QRectF], lines: list[list[QRectF]], gap: float = 6.0) -> list[QRectF]:
+    """Всплывшее окно (подсказка по ссылке, карточка) закрыло часть абзаца: распознанные строки абзаца
+    обрезаны краем окна, но рамка абзаца — по самой длинной строке и заходит под окно. Плашка абзаца
+    ложилась поверх перевода окна. Сужаем рамку абзаца до края окна: перевод абзаца переносится уже
+    и не закрывает окно. Абзац «под» окном узнаём по строкам: все его строки на высоте окна обрываются
+    у края окна."""
+    out = [QRectF(r) for r in rects]
+    for i, r in enumerate(rects):
+        if len(lines[i]) < 2:
+            continue
+        for j, o in enumerate(rects):
+            if j == i or len(lines[j]) < 2 or not r.intersects(o):
+                continue
+            beside = [ln for ln in lines[i] if min(ln.bottom(), o.bottom()) - max(ln.top(), o.top()) > 0.5 * ln.height()]
+            if not beside:
+                continue
+            if o.left() > r.left() and all(ln.right() <= o.left() + gap for ln in beside):
+                out[i].setRight(min(out[i].right(), o.left() - gap))
+            elif o.right() < r.right() and all(ln.left() >= o.right() - gap for ln in beside):
+                out[i].setLeft(max(out[i].left(), o.right() + gap))
+    return out
+
+
 def right_neighbour(rects: list[QRectF], i: int) -> float | None:
     """Левый край ближайшей надписи справа на той же высоте (или None)."""
     r = rects[i]
@@ -581,7 +605,9 @@ def fit_block(text: str, rect: QRectF, line_h: float, scale: float, bounds: QRec
     font = QFont(FONT_FAMILY)
     r = QRectF(rect)
     align = Qt.AlignLeft | Qt.AlignTop
-    steps = (1.0, 0.92, 0.85) if single else (1.0, 0.92, 0.85, 0.78)
+    # Абзац растягивать вниз — значит залезть на следующий абзац (его плашка закроет низ этого), поэтому
+    # длинный перевод (ИИ пишет полнее) сначала уменьшаем сильнее.
+    steps = (1.0, 0.92, 0.85) if single else (1.0, 0.92, 0.85, 0.78, 0.72, 0.66)
     room = r.width() * 1.1
     if single and right is not None:
         # Справа на той же высоте стоит другая надпись (меню, таблица): занимаем место до неё,

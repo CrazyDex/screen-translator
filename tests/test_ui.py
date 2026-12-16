@@ -155,3 +155,20 @@ def test_overlay_draws_into_game_sink(qapp):
     o.hide()
     assert sink.hidden >= 1 and not o.isVisible()
     o.set_sink(None)
+
+
+def test_paragraph_plate_does_not_cover_a_popup_over_it():
+    """Подсказка по ссылке закрыла правую часть абзаца: плашка абзаца сужается до края подсказки,
+    а не ложится поверх её перевода. Соседние колонки, которые не пересекаются, не трогаем."""
+    from PySide6.QtCore import QRectF
+    from screen_translator.ui.overlay import make_room
+    para = QRectF(474, 451, 604, 249)       # рамка по самой длинной строке (под подсказкой)
+    popup = QRectF(961, 479, 281, 135)
+    infobox = QRectF(1105, 700, 300, 120)
+    # строки абзаца: под подсказкой обрезаны её левым краем, ниже неё — во всю ширину
+    pl = [QRectF(474, 451 + 26 * k, 487 if 1 <= k <= 6 else 604, 20) for k in range(9)]
+    po = [QRectF(961, 479 + 20 * k, 270, 16) for k in range(7)]
+    ib = [QRectF(1105, 700 + 40 * k, 300, 20) for k in range(3)]
+    out = make_room([para, popup, infobox], [pl, po, ib])
+    assert out[0].left() == 474 and out[0].right() <= 961 - 4
+    assert out[1] == popup and out[2] == infobox
