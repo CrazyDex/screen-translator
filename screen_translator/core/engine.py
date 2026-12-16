@@ -110,6 +110,11 @@ class Engine:
                 b.translation = t
         t2 = time.perf_counter()
         rgb = frame.rgb
+        # Готовый абзац, на месте которого сейчас распознан новый, убираем: иначе на мгновение висели две
+        # плашки друг на друге (старый и новый субтитр, тот же заголовок дважды).
+        if keep and blocks:
+            fresh = [_shifted_box(b.box, frame.left, frame.top) for b in blocks]
+            keep = [k for k in keep if not any(_mostly_same_place(k.box, f) for f in fresh)]
         out, pending = list(keep), []
         llm = self.llm
         for b in blocks:
@@ -134,6 +139,19 @@ def needs_llm(text: str) -> bool:
     ИИ тратим на фразы и предложения."""
     words = [w for w in text.split() if any(c.isalpha() for c in w)]
     return len(words) >= 4 or (len(words) >= 2 and text.rstrip()[-1:] in ".!?")
+
+
+def _shifted_box(box, dx, dy):
+    return (box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy)
+
+
+def _mostly_same_place(a, b) -> bool:
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    if w <= 0 or h <= 0:
+        return False
+    small = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return small > 0 and w * h > 0.5 * small
 
 
 def _pad(box, p, shape):

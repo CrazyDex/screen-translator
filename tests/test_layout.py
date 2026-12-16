@@ -81,3 +81,10 @@ def test_two_line_centered_subtitle_with_capital_is_one_block():
                           Line("Russian speakers on Skype as friends,", (358, 850, 867, 892))])
     assert len(blocks) == 1
 
+
+def test_short_centered_subtitle_lines_join():
+    from screen_translator.core.layout import Line, group_lines
+    blocks = group_lines([Line("and starts having conversations", (401, 815, 829, 856)),
+                          Line("with them right away.", (468, 850, 754, 891))])
+    assert len(blocks) == 1
+
