@@ -38,10 +38,13 @@ MODEL_URL = "https://huggingface.co/mradermacher/translategemma-4b-it-GGUF/resol
 MODEL_SHA256 = "81200d03e843d2ec1ece6eeafe7d13cb6e5211e1fcd336ade55790b683a08330"
 MODEL_SIZE = 2489909760
 
-PROMPT = ("You are a professional English (en) to Russian (ru) translator. Your goal is to accurately convey the "
-          "meaning and nuances of the original English text while adhering to Russian grammar, vocabulary, and "
+PROMPT = ("You are a professional {src} ({code}) to Russian (ru) translator. Your goal is to accurately convey the "
+          "meaning and nuances of the original {src} text while adhering to Russian grammar, vocabulary, and "
           "cultural sensitivities.\n{hints}Produce only the Russian translation, without any additional "
-          "explanations or commentary.{short}Please translate the following English text into Russian:\n\n\n{text}")
+          "explanations or commentary.{short}{tags}Please translate the following {src} text into Russian:\n\n\n{text}")
+# Абзац веб-страницы: ссылки и выделения отмечены метками, их надо сохранить вокруг переведённых слов.
+TAGS_NOTE = ("The text contains markup tags such as <a1>...</a1> and <x2/>. Keep every tag exactly as written, "
+             "placing each pair of tags around the Russian words that translate the tagged words. ")
 # Короткая надпись (пункт меню, ячейка таблицы, кнопка): перевод должен уместиться на её месте.
 SHORT_NOTE = (" This is a short label from a user interface, menu or table, not a sentence: translate it as a "
               "label just as short, without adding words or a final period. ")
@@ -439,42 +442,55 @@ class LlmTranslator:
     def set_glossary(self, glossary) -> None:
         self.glossary = glossary
 
-    def _key(self, text: str) -> str:
+    def _key(self, text: str, src_lang: str = "en") -> str:
         v = getattr(self.glossary, "version", "") if self.glossary else ""
         if is_label(text):  # подсказка «коротко» появилась в 1.3.2 — старые длинные ответы не берём
             v = f"L|{v}"
+        if src_lang != "en":
+            v = f"{src_lang}|{v}"
         return f"{v}|{text}"
 
     def cached(self, text: str) -> str | None:
         return self.cache.get(self._key(text))
 
-    def prompt(self, text: str) -> str:
+    def prompt(self, text: str, src_lang: str = "en", tags: bool = False) -> str:
+        from screen_translator.core.pagetr import lang_name
+
         hints = ""
-        if self.glossary:
+        name = lang_name(src_lang) if src_lang != "en" else "English"
+        code = src_lang
+        if not name:  # язык не определился: модель узнает его сама
+            name, code = "source language", "auto"
+        if self.glossary and src_lang == "en":
             pairs = self.glossary.hints(text)
             if pairs:
                 hints = "Use these Russian translations of terms:\n" + "".join(
                     f"- {en} = {_hint_case(ru, self.glossary, en)}\n" for en, ru in pairs)
-        body = PROMPT.format(hints=hints, text=text, short=SHORT_NOTE if is_label(text) else " ")
+        body = PROMPT.format(hints=hints, text=text, short=SHORT_NOTE if is_label(text) else " ",
+                             tags=TAGS_NOTE if tags else "", src=name, code=code)
         return f"<start_of_turn>user\n{body}<end_of_turn>\n<start_of_turn>model\n"
 
-    def translate(self, text: str) -> str | None:
-        """Перевод абзаца или None, если ИИ ответил что-то негодное (тогда остаётся быстрый перевод)."""
-        key = self._key(text)
+    def translate(self, text: str, src_lang: str = "en", tags: bool = False) -> str | None:
+        """Перевод абзаца или None, если ИИ ответил что-то негодное (тогда остаётся быстрый перевод).
+        src_lang — язык оригинала (код ISO), tags — в тексте есть метки разметки страницы (<a1>…</a1>)."""
+        key = self._key(text, src_lang)
         if key in self.cache:
             return self.cache[key]
-        if self.glossary:
+        en = src_lang == "en"
+        if self.glossary and en:
             hit = self.glossary.lookup(text)
             if hit is not None:
                 return hit
-        out = self.server.complete(self.prompt(text), n_predict=min(1024, len(text) // 2 + 64)).strip()
+        # Иероглифы и слоговые письменности в токенах «длиннее» латиницы: перевод может быть длиннее оригинала.
+        n_predict = min(1024, (len(text) // 2 if en else len(text) * 2) + 64)
+        out = self.server.complete(self.prompt(text, src_lang, tags), n_predict=n_predict).strip()
         out = _clean(out)
         if is_label(text) and out.endswith(".") and not out.endswith(".."):
             out = out[:-1].rstrip()
-        if not _plausible(text, out):
+        if not _plausible(text, out, en):
             log.debug("ИИ-перевод отброшен: %r → %r", text, out)
             return None
-        if self.glossary:
+        if self.glossary and en:
             out = self.glossary.fix(out)
         out = keep_signs(text, out)
         self.cache[key] = out
@@ -523,9 +539,12 @@ def is_label(text: str) -> bool:
     return 0 < len(t) <= 48 and len(t.split()) <= 6 and t[-1:] not in ".!?:;"
 
 
-def _plausible(src: str, out: str) -> bool:
+def _plausible(src: str, out: str, en: bool = True) -> bool:
     if not out or not _CYR.search(out):
         return False
+    if not en:
+        # Китайский, японский, корейский: в русском переводе букв в разы больше, чем знаков в оригинале.
+        return len(out) <= 6 * len(src) + 60
     if is_label(src):
         # Надпись в меню или таблице: длинное «объяснение» вместо перевода не влезет на место оригинала —
         # тогда лучше оставить быстрый перевод.

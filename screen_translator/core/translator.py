@@ -291,7 +291,7 @@ class Translator:
             return False
         return len(self.sp_src.encode(w.lower(), out_type=str)) >= 3
 
-    def _translate_new(self, sentences: list[str]) -> list[str]:
+    def _translate_new(self, sentences: list[str], keep_names: bool = True) -> list[str]:
         """Перевод предложений, которых нет в кэше: словарь → метки → модель → исправления."""
         g = self.glossary
         result: list[str | None] = [None] * len(sentences)
@@ -301,7 +301,7 @@ class Translator:
             if hit is not None:
                 result[i] = hit
                 continue
-            if self._looks_like_name(s):
+            if keep_names and self._looks_like_name(s):
                 result[i] = s  # имя или название (HUGO, LONNEBERG) — оставляем как есть, плашка не нужна
                 continue
             protected, found = g.protect(s)
@@ -325,12 +325,14 @@ class Translator:
                     result[i] = restore(p, tr)
         return [g.fix(r or "") for r in result]
 
-    def translate_sentences(self, sentences: list[str]) -> list[str]:
+    def translate_sentences(self, sentences: list[str], keep_names: bool = True) -> list[str]:
+        """keep_names=False — одно незнакомое слово с заглавной не считать именем: на сайтах это чаще
+        пункт меню или заголовок (Etymology, Demographics), а не имя персонажа."""
         out: list[str | None] = []
         todo: dict[str, list[int]] = {}
         with self._lock:
             for i, s in enumerate(sentences):
-                k = self._key(s)
+                k = self._key(s) if keep_names else "\x01" + self._key(s)
                 if k in self.cache:
                     self.cache.move_to_end(k)
                     out.append(self.cache[k])
@@ -340,7 +342,7 @@ class Translator:
                     todo.setdefault(k, []).append(i)
         if todo:
             keys = list(todo)
-            done = self._translate_new(keys)
+            done = self._translate_new([k.lstrip("\x01") for k in keys], keep_names)
             with self._lock:
                 for k, tr in zip(keys, done):
                     self.cache[k] = tr
@@ -351,7 +353,7 @@ class Translator:
                     self.cache.popitem(last=False)
         return out  # type: ignore[return-value]
 
-    def translate(self, texts: list[str]) -> list[str]:
+    def translate(self, texts: list[str], keep_names: bool = True) -> list[str]:
         """Каждый текст (абзац) — целиком по словарю или по предложениям; все предложения — одной пачкой."""
         spans, flat = [], []
         whole: dict[int, str] = {}
@@ -365,7 +367,7 @@ class Translator:
             sents = split_sentences(inner) if worth_translating(inner) else []
             spans.append((len(flat), len(sents), quoted))
             flat.extend(sents)
-        tr = self.translate_sentences(flat) if flat else []
+        tr = self.translate_sentences(flat, keep_names) if flat else []
         result = []
         for n, (t, (a, k, quoted)) in enumerate(zip(texts, spans)):
             if n in whole:
