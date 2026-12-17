@@ -17,6 +17,7 @@ DISPLAYS = ("over", "subs", "lens")
 THEMES = ("system", "dark", "light")
 SUBS_POSITIONS = ("bottom", "top")
 GPU_CHOICES = ("auto", "on", "off")
+SITES_MODES = ("extension", "screen")
 PROFILES = ("games", "reading")
 PROFILE_NAMES = {"games": "Игры", "reading": "Сайты и программы"}
 # Что меняется при смене профиля. Свои правки в каждом профиле запоминаются отдельно.
@@ -74,6 +75,9 @@ class Settings:
     ai_gpu: str = "auto"               # где работает ИИ: auto / on (видеокарта) / off (процессор)
     ingame: bool = True                # показывать перевод внутри игры (полноэкранный режим) для игр из списка
     ingame_games: list[str] = field(default_factory=lambda: ["BattleBrothers.exe"])
+    # Сайты: extension — переводит расширение браузера прямо в тексте страницы (окна браузера с экрана не
+    # переводятся, пока расширение на связи); screen — как раньше, с экрана, расширение молчит.
+    sites_mode: str = "extension"
 
     # Профили: «Игры» и «Сайты и программы»
     profile: str = "games"
@@ -100,6 +104,7 @@ class Settings:
         self.ai_gpu = pick(self.ai_gpu, GPU_CHOICES, d.ai_gpu)
         self.ai = bool(self.ai)
         self.ai_show = pick(self.ai_show, ("ai", "both"), d.ai_show)
+        self.sites_mode = pick(self.sites_mode, SITES_MODES, d.sites_mode)
         self.profile = pick(self.profile, PROFILES, d.profile)
         if not isinstance(self.profiles, dict):
             self.profiles = {}

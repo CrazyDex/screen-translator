@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: light dark; --bg: #fff; --fg: #202124; --muted: #5f6368; --line: #dadce0; --acc: #1a73e8; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #202124; --fg: #e8eaed; --muted: #9aa0a6; --line: #3c4043; --acc: #8ab4f8; } }
+  body { margin: 0; width: 320px; background: var(--bg); color: var(--fg); font: 13px/1.4 system-ui, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 8px; padding: 12px 14px 8px; }
+  header img { width: 22px; height: 22px; }
+  header h1 { margin: 0; font-size: 14px; font-weight: 600; }
+  .status { margin: 0 14px 10px; padding: 7px 10px; border-radius: 6px; background: color-mix(in srgb, var(--fg) 6%, transparent); }
+  .status.bad { background: #fce8e6; color: #a50e0e; }
+  @media (prefers-color-scheme: dark) { .status.bad { background: #5c2b29; color: #f6aea9; } }
+  button.main { display: block; width: calc(100% - 28px); margin: 0 14px 10px; padding: 9px; border: 0; border-radius: 6px;
+                background: var(--acc); color: var(--bg); font: inherit; font-weight: 600; cursor: pointer; }
+  button.main:disabled { opacity: .5; cursor: default; }
+  label { display: flex; gap: 8px; align-items: flex-start; padding: 6px 14px; cursor: pointer; }
+  label:hover { background: color-mix(in srgb, var(--fg) 5%, transparent); }
+  label input { margin: 2px 0 0; }
+  label small { display: block; color: var(--muted); }
+  hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
+  .foot { padding: 6px 14px 12px; color: var(--muted); font-size: 12px; }
+  kbd { font: 11px ui-monospace, monospace; padding: 1px 4px; border: 1px solid var(--line); border-radius: 3px; }
+</style>
+</head>
+<body>
+<header><img src="icons/48.png" alt=""><h1>Перевод сайтов на русский</h1></header>
+<div class="status" id="status">Проверяю программу…</div>
+<button class="main" id="toggle" disabled>Перевести страницу</button>
+<hr>
+<label title="Переводить страницы этого сайта сразу при открытии, даже если сайт на русском, а комментарии на других языках">
+  <input type="checkbox" id="always"><span>Всегда переводить <b id="host">этот сайт</b>
+  <small>Удобно для лент и комментариев на разных языках</small></span></label>
+<label title="Никогда не переводить страницы этого сайта автоматически">
+  <input type="checkbox" id="never"><span>Никогда не переводить этот сайт</span></label>
+<hr>
+<label title="Как встроенный переводчик Chrome: страница на другом языке переводится сама, как только откроется">
+  <input type="checkbox" id="auto"><span>Сразу переводить страницы не на русском</span></label>
+<label title="Задержите указатель на переведённом тексте, чтобы увидеть оригинал">
+  <input type="checkbox" id="hover"><span>Показывать оригинал при наведении</span></label>
+<label title="Сначала показывается быстрый перевод, затем ИИ уточняет абзацы, которые на экране. Нужен включённый ИИ-переводчик в программе">
+  <input type="checkbox" id="ai"><span>Уточнять перевод ИИ
+  <small id="aiNote">Если ИИ включён в программе</small></span></label>
+<div class="foot">Перевести или вернуть оригинал: <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> или правая кнопка мыши на странице.</div>
+<script src="popup.js"></script>
+</body>
+</html>

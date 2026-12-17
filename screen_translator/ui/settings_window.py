@@ -321,6 +321,34 @@ class SettingsWindow(QWidget):
         gl.addLayout(row)
         v.addWidget(g)
 
+        g = QGroupBox("Сайты в браузере")
+        gl = QVBoxLayout(g)
+        self.sites_ext = tip(QRadioButton("Через расширение браузера: перевод прямо в тексте страницы, как в Chrome"),
+                             "Расширение заменяет текст сайта русским: ссылки работают, вёрстка не ломается,\n"
+                             "текст можно выделять и копировать. Переводит эта программа, без интернета.\n"
+                             "Переводит и с других языков, если включён ИИ-переводчик.\n"
+                             "Пока расширение работает, окна браузера с экрана не переводятся\n"
+                             "(кроме браузера во весь экран: видео с вшитыми субтитрами).")
+        self.sites_screen = tip(QRadioButton("С экрана, как игры и программы"),
+                                "Браузер переводится с экрана плашками поверх текста, расширение ничего не делает.")
+        bg3 = QButtonGroup(w)
+        bg3.addButton(self.sites_ext)
+        bg3.addButton(self.sites_screen)
+        (self.sites_screen if self.s.sites_mode == "screen" else self.sites_ext).setChecked(True)
+        self.sites_ext.toggled.connect(lambda on: self._set("sites_mode", "extension" if on else "screen"))
+        gl.addWidget(self.sites_ext)
+        gl.addWidget(self.sites_screen)
+        row = QHBoxLayout()
+        self.ext_btn = tip(QPushButton("Установить расширение…"),
+                           "Chrome, Edge, Яндекс Браузер, Opera, Brave и другие браузеры на Chromium")
+        self.ext_btn.clicked.connect(self.ctl.install_extension)
+        row.addWidget(self.ext_btn)
+        self.ext_lbl = muted("")
+        row.addWidget(self.ext_lbl, 1)
+        gl.addLayout(row)
+        self.refresh_extension()
+        v.addWidget(g)
+
         g = QGroupBox("Полноэкранные игры")
         gl = QVBoxLayout(g)
         self.ingame = tip(QCheckBox("Показывать перевод внутри игры (работает и в полноэкранном режиме)"),
@@ -345,6 +373,17 @@ class SettingsWindow(QWidget):
         v.addWidget(g)
         v.addStretch(1)
         return w
+
+    def refresh_extension(self) -> None:
+        from screen_translator.core.pageserver import PageServer
+
+        ps = getattr(self.ctl, "page_server", None)
+        if not isinstance(ps, PageServer) or not ps.port:
+            self.ext_lbl.setText("Связь с расширением не запустилась (порт занят другой программой)")
+        elif ps.extension_active(within_s=24 * 3600):
+            self.ext_lbl.setText("Расширение на связи")
+        else:
+            self.ext_lbl.setText("Расширение ещё не подключалось")
 
     def _fill_monitors(self) -> None:
         self.monitor.blockSignals(True)
@@ -926,6 +965,7 @@ class SettingsWindow(QWidget):
         self.conf.setValue(round(self.s.min_confidence * 100))
         (self.prof_games if self.s.profile == "games" else self.prof_reading).setChecked(True)
         self.ingame.setChecked(self.s.ingame)
+        (self.sites_screen if self.s.sites_mode == "screen" else self.sites_ext).setChecked(True)
         self.ingame_games.setText(", ".join(self.s.ingame_games))
         self.ai_check.setCurrentIndex(self._ai_index())
         self.ai_gpu.setCurrentIndex(["auto", "on", "off"].index(self.s.ai_gpu))

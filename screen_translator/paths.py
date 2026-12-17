@@ -63,6 +63,14 @@ def mt_model_dir() -> Path | None:
     return None
 
 
+def extension_dir() -> Path:
+    """Расширение браузера: в установленной программе — папка browser-extension рядом с exe."""
+    for c in (app_root() / "browser-extension", app_root() / "browser_extension"):
+        if (c / "manifest.json").exists():
+            return c
+    return app_root() / "browser-extension"
+
+
 def builtin_glossaries_dir() -> Path:
     return package_dir() / "glossaries"
 

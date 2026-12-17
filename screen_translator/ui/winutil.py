@@ -151,6 +151,131 @@ def _other_window_box(hwnd, me: int, dwm) -> tuple[int, int, int, int] | None:
     return None
 
 
+# Браузеры на Chromium, для которых есть расширение «Экранный переводчик: перевод сайтов».
+BROWSER_EXES = {"chrome.exe", "msedge.exe", "browser.exe", "opera.exe", "brave.exe", "vivaldi.exe", "chromium.exe",
+                "yandex.exe", "arc.exe"}
+
+
+def default_chromium() -> tuple[str, str] | None:
+    """Браузер на Chromium, который стоит на компьютере, и адрес его страницы расширений: (exe, адрес)."""
+    if not IS_WIN:
+        return None
+    import winreg
+
+    def app_path(exe: str) -> str | None:
+        for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                with winreg.OpenKey(root, rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}") as k:
+                    v = winreg.QueryValue(k, None)
+                    if v and os.path.isfile(v.strip('"')):
+                        return v.strip('"')
+            except OSError:
+                pass
+        return None
+
+    # Браузер по умолчанию — первым.
+    prog = ""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations"
+                            r"\https\UserChoice") as k:
+            prog = str(winreg.QueryValueEx(k, "ProgId")[0]).lower()
+    except OSError:
+        pass
+    known = [("chrome", "chrome.exe", "chrome://extensions/"), ("msedge", "msedge.exe", "edge://extensions/"),
+             ("yandex", "browser.exe", "browser://extensions/"), ("opera", "opera.exe", "opera://extensions/"),
+             ("brave", "brave.exe", "brave://extensions/"), ("vivaldi", "vivaldi.exe", "vivaldi://extensions/")]
+    known.sort(key=lambda t: t[0] not in prog)
+    local = os.environ.get("LOCALAPPDATA", "")
+    for _, exe, page in known:
+        p = app_path(exe)
+        if not p and exe == "browser.exe" and local:
+            cand = os.path.join(local, "Yandex", "YandexBrowser", "Application", "browser.exe")
+            p = cand if os.path.isfile(cand) else None
+        if p:
+            return p, page
+    return None
+
+
+def _process_exe(pid: int) -> str:
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wintypes.DWORD(1024)
+        if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+            return os.path.basename(buf.value).lower()
+        return ""
+    finally:
+        k32.CloseHandle(h)
+
+
+_exe_cache: dict[int, str] = {}
+
+
+def browser_windows() -> list[tuple[int, int, int, int]]:
+    """Видимые части окон браузеров (Chrome, Edge, Яндекс Браузер и др.). Когда сайты переводит расширение,
+    перевод с экрана их пропускает: иначе на странице был бы двойной перевод."""
+    if not IS_WIN:
+        return []
+    found: list[int] = []
+    cls = ctypes.create_unicode_buffer(64)
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(hwnd, _):
+        try:
+            if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+                return True
+            user32.GetClassNameW(hwnd, cls, 64)
+            if cls.value != "Chrome_WidgetWin_1":
+                return True
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            exe = _exe_cache.get(pid.value)
+            if exe is None:
+                exe = _exe_cache[pid.value] = _process_exe(pid.value)
+                if len(_exe_cache) > 500:
+                    _exe_cache.clear()
+            if exe in BROWSER_EXES:
+                found.append(int(hwnd))
+        except Exception:  # noqa: BLE001
+            pass
+        return True
+
+    try:
+        user32.EnumWindows(cb, 0)
+    except Exception as e:  # noqa: BLE001
+        log.debug("EnumWindows: %s", e)
+        return []
+    out = []
+    for h in found:
+        r = window_rect(h)
+        # Браузер во весь экран — это почти всегда видео: его субтитры (вшитые в картинку) расширение не
+        # переведёт, поэтому такое окно переводим с экрана, как раньше.
+        if r and r[2] - r[0] >= 100 and r[3] - r[1] >= 100 and not _fills_monitor(h, r):
+            out += uncovered_parts(h, r)
+    return out
+
+
+def _fills_monitor(hwnd: int, r) -> bool:
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                    ("dwFlags", wintypes.DWORD)]
+    try:
+        user32.MonitorFromWindow.restype = wintypes.HANDLE
+        mon = user32.MonitorFromWindow(wintypes.HWND(hwnd), 2)  # MONITOR_DEFAULTTONEAREST
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(mi)
+        if not user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+            return False
+        m = mi.rcMonitor
+        return r[0] <= m.left and r[1] <= m.top and r[2] >= m.right and r[3] >= m.bottom
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def subtract_rects(rect, covers) -> list[tuple[int, int, int, int]]:
     """Части прямоугольника (x0, y0, x1, y1), не закрытые ни одним из covers."""
     parts = [tuple(rect)]

@@ -132,6 +132,7 @@ jobs:
           pyinstaller packaging/ScreenTranslator.spec --noconfirm --log-level WARN
           cp screen_translator/VERSION dist/ScreenTranslator/VERSION
           mkdir -p dist/ScreenTranslator/models && cp -r models/opus-mt-tc-big-en-ru dist/ScreenTranslator/models/
+          cp -r browser_extension dist/ScreenTranslator/browser-extension
           mkdir -p dist/ScreenTranslator/ingame && cp native/ingame/stoverlay32.dll native/ingame/stoverlay64.dll native/ingame/st_inject32.exe native/ingame/st_inject64.exe dist/ScreenTranslator/ingame/
           du -sh dist/ScreenTranslator dist/ScreenTranslator/_internal dist/ScreenTranslator/models
 
@@ -197,6 +198,12 @@ jobs:
           assert ru.get("Melee Defense + 15") == "Защита в ближнем бою + 15", ru
           assert any("каплевидный щит" in v.lower() for v in ru.values()), ru
           assert not any("Borderless" in k or "ключ" in k for k in ru), ("русская строка переведена", ru)
+          page = d["page"]
+          for p in page:
+              print(f'::notice::Страница: {p["text"]}')
+          assert "<a1>" in page[0]["text"] and "</a2>" in page[0]["text"] and "<x3/>" in page[0]["text"], page
+          assert "штат" in page[0]["text"].lower(), page
+          assert page[1]["text"] == "Демография", page
           PY
           test $code -eq 0
 
@@ -246,13 +253,24 @@ jobs:
               print(f'::notice::ИИ: {b["en"]} → {b["ru"]}')
           ru = {b["en"]: b["ru"] for b in d["blocks"]}
           assert any(v and "каплевидный щит" in v.lower() for v in ru.values()), ru
+          print(f'::notice::ИИ, страница за {d["page_ms"]} мс')
+          for p in d["page"]:
+              print(f'::notice::ИИ, страница: {p["text"]} ({p["engine"]})')
+          assert d["page"][1]["engine"] == "ai" and "<a1>" in d["page"][1]["text"], d["page"]
+          assert "Канад" in d["page"][1]["text"], d["page"]
           PY
 
       - name: Проверка окон (оверлей и настройки)
         continue-on-error: true
         run: |
           ./dist/ScreenTranslator/ScreenTranslator.exe --smoke 3 --shot smoke.png &
-          pid=$!; for i in $(seq 1 60); do kill -0 $pid 2>/dev/null || break; sleep 1; done
+          pid=$!
+          # Связь с расширением браузера: сервер на 127.0.0.1 отвечает, чужим сайтам — отказ.
+          for i in $(seq 1 30); do curl -s -m 2 -H "Origin: chrome-extension://test" http://127.0.0.1:47615/v1/status > ext-status.json && break; sleep 1; done
+          cat ext-status.json && grep -q ScreenTranslator ext-status.json && echo "::notice::Сервер для расширения отвечает: $(cat ext-status.json)"
+          code=$(curl -s -m 2 -o /dev/null -w "%{http_code}" -H "Origin: https://example.com" -H "Content-Type: application/json" --data '{"items":[]}' http://127.0.0.1:47615/v1/translate)
+          test "$code" = "403" && echo "::notice::Чужой сайт к серверу не допущен ($code)"
+          for i in $(seq 1 60); do kill -0 $pid 2>/dev/null || break; sleep 1; done
           ls -la smoke*.png && echo "::notice::Окна открылись, снимок сохранён"
           grep -E "ERROR|CRITICAL" "$APPDATA/ScreenTranslator/screen-translator.log" | tail -5 | sed 's/^/::warning::/' || true
 
@@ -269,6 +287,7 @@ jobs:
           ./out/ScreenTranslator-Setup-$VER.exe //VERYSILENT //SUPPRESSMSGBOXES //NORESTART //NORUN
           INST="$LOCALAPPDATA/Programs/ScreenTranslator"
           test -f "$INST/ScreenTranslator.exe"
+          test -f "$INST/browser-extension/manifest.json"
           "$INST/ScreenTranslator.exe" --selftest test.png --out installed.json
           echo "::notice::Установленная версия $(cat "$INST/VERSION") прошла самопроверку"
 

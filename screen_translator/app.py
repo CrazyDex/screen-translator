@@ -108,6 +108,11 @@ def selftest(image: str, out: str | None, ai: bool = False) -> int:
     mon = Monitor(1, 0, 0, img.shape[1], img.shape[0])
     res = eng.process(Frame(img, 0, 0, mon), s.min_confidence)
     res2 = eng.process(Frame(img, 0, 0, mon), s.min_confidence)  # второй раз — из кэша
+    # Перевод страницы для расширения браузера: ссылки (метки) должны остаться на месте.
+    from screen_translator.core.pagetr import PageTranslator
+    page_src = [{"text": "Alaska is a <a1>U.S. state</a1> on the northwest extremity of <a2>North America</a2>.<x3/>",
+                 "lang": "en"}, {"text": "Demographics", "lang": "en"}]
+    page = PageTranslator(eng.translator).translate(page_src)
     ai_report = None
     if ai:
         from screen_translator.core import llm as L
@@ -125,12 +130,18 @@ def selftest(image: str, out: str | None, ai: bool = False) -> int:
                          "blocks": [{"en": b.text, "ru": lt.translate(b.text)} for b in res.blocks
                                     if b.text and len(b.text.split()) >= 2]}
             ai_report["ms"] = round((time.perf_counter() - t2) * 1000)
+            t3 = time.perf_counter()
+            ai_report["page"] = PageTranslator(eng.translator, lt).translate(
+                page_src[:1] + [{"text": "Limita al este con <a1>Canadá</a1> y al sur con el océano Pacífico.",
+                                 "lang": "es"}], quality="ai")
+            ai_report["page_ms"] = round((time.perf_counter() - t3) * 1000)
         finally:
             server.stop()
     report = {
         "version": __version__, "load_s": round(load_s, 2), "ocr_device": eng.devices[0], "mt_device": eng.devices[1],
         "ocr_ms": res.ocr_ms, "mt_ms": res.mt_ms, "mt_ms_cached": res2.mt_ms,
         "blocks": [{"en": b.text, "ru": b.translation, "box": [round(v) for v in b.box]} for b in res.blocks],
+        "page": page,
         "ai": ai_report,
     }
     text = json.dumps(report, ensure_ascii=False, indent=1)
@@ -320,6 +331,7 @@ def run_gui(args) -> int:
             self.hotkeys.start()
             self._register_hotkeys()
             self.start_worker()
+            self._start_page_server()
             theme.apply(app, self.settings.theme)
             self._upd_timer = QTimer(self)
             self._upd_timer.timeout.connect(lambda: self.check_updates(manual=False))
@@ -356,6 +368,65 @@ def run_gui(args) -> int:
             if self.running and s.mode == "auto":
                 self.worker.set_auto(True)
 
+        # ----- расширение браузера -----
+        def _start_page_server(self) -> None:
+            """Сервер на 127.0.0.1 для расширения «Экранный переводчик: перевод сайтов»."""
+            from screen_translator.core.pageserver import PageServer
+
+            self.page_server = PageServer(self._page_status, self._page_translate, __version__)
+            try:
+                self.page_server.start()
+            except Exception:  # noqa: BLE001 — без расширения программа работает как раньше
+                log.exception("сервер для расширения браузера")
+
+        def install_extension(self) -> None:
+            """Открыть страницу расширений браузера и папку расширения, путь — в буфер обмена."""
+            from PySide6.QtWidgets import QMessageBox
+
+            ext = paths.extension_dir()
+            QGuiApplication.clipboard().setText(str(ext))
+            browser = winutil.default_chromium() if winutil.IS_WIN else None
+            if browser:
+                exe, page = browser
+                try:
+                    import subprocess
+                    subprocess.Popen([exe, page])
+                except OSError as e:
+                    log.warning("не открылась страница расширений: %s", e)
+                    browser = None
+            QMessageBox.information(
+                self.window, "Расширение для браузера",
+                "Расширение ставится один раз, дальше работает само.\n\n"
+                + ("1. В браузере откройте страницу расширений: chrome://extensions (в Edge — edge://extensions, "
+                   "в Яндекс Браузере — browser://extensions).\n" if not browser else
+                   "1. В браузере открылась страница расширений.\n")
+                + "2. Включите «Режим разработчика» (переключатель вверху справа или слева внизу).\n"
+                "3. Нажмите «Загрузить распакованное расширение» и выберите папку:\n"
+                f"{ext}\n"
+                "Путь уже скопирован: вставьте его в строку адреса окна выбора папки (Ctrl+V) и нажмите «Выбор папки».\n"
+                "4. Закрепите значок «АЯ» на панели браузера.\n\n"
+                "Страницы не на русском будут переводиться сами. Перевести или вернуть оригинал: "
+                "Alt+Shift+T, значок «АЯ» или правая кнопка мыши.")
+
+        def _page_status(self) -> dict:
+            from screen_translator.core import llm as L
+
+            eng = self.worker.engine if self.worker else None
+            llm = getattr(eng, "llm", None)
+            return {"ready": eng is not None, "sites_mode": self.settings.sites_mode, "ai": llm is not None,
+                    "ai_device": getattr(llm.server, "device_name", "") if llm else "",
+                    "ai_loading": bool(self.settings.ai and llm is None and L.available())}
+
+        def _page_translate(self, items: list, quality: str) -> list:
+            from screen_translator.core.pagetr import PageTranslator
+
+            if self.settings.sites_mode != "extension":
+                raise RuntimeError("в программе выбран перевод сайтов с экрана")
+            eng = self.worker.engine if self.worker else None
+            if eng is None:
+                raise RuntimeError("модели перевода ещё загружаются")
+            return PageTranslator(eng.translator, eng.llm).translate(items, quality)
+
         def _update_own_rects(self) -> None:
             """Где на экране открыты окна самой программы (справка, настройки, меню): их не переводим."""
             rects = []
@@ -376,6 +447,14 @@ def run_gui(args) -> int:
                     rects += winutil.taskbar_parts()
                 except Exception as e:  # noqa: BLE001
                     log.debug("панель задач: %s", e)
+                # Сайты переводит расширение: окна браузеров с экрана не переводим (кроме браузера во весь
+                # экран — это видео). Пока расширение не на связи, браузер переводится с экрана, как раньше.
+                ps = getattr(self, "page_server", None)
+                if self.settings.sites_mode == "extension" and ps is not None and ps.extension_active():
+                    try:
+                        rects += winutil.browser_windows()
+                    except Exception as e:  # noqa: BLE001
+                        log.debug("окна браузеров: %s", e)
             wins = winutil.visible_windows() if winutil.IS_WIN else []
             if rects != self._own_rects or wins != self.overlay.windows:
                 self.overlay.own_rects = list(rects)
@@ -1004,6 +1083,7 @@ def run_gui(args) -> int:
                     self.window.set_devices_text(
                         f"Сейчас: распознавание — {'видеокарта' if o == 'gpu' else 'процессор'}, "
                         f"перевод — {'видеокарта' if m_ == 'cuda' else 'процессор'}.")
+            self.window.refresh_extension()
             self.window.show()
             self.window.setWindowState(self.window.windowState() & ~Qt.WindowMinimized)
             self.window.raise_()
@@ -1134,6 +1214,11 @@ def run_gui(args) -> int:
         def quit(self) -> None:
             try:
                 server.close()  # новый запуск во время выхода не должен «показывать окно» закрывающейся копии
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                if getattr(self, "page_server", None) is not None:
+                    self.page_server.stop()
             except Exception:  # noqa: BLE001
                 pass
             try:
