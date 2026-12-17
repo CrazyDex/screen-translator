@@ -261,6 +261,13 @@ class SettingsWindow(QWidget):
         self.mode_auto.toggled.connect(lambda on: self._set("mode", "auto" if on else "manual"))
         gl.addWidget(self.mode_auto)
         gl.addWidget(self.mode_manual)
+        self.browser_auto = tip(QCheckBox("Переводить сайты в браузере автоматически"),
+                                "Выключите, если сайты переводите встроенным переводчиком браузера (он подставляет\n"
+                                "перевод прямо в страницу). Тогда в окне Chrome, Edge, Firefox, Яндекс Браузера и других\n"
+                                "программа сама ничего не переводит, но клавиша «Перевести сейчас» и лупа работают.")
+        self.browser_auto.setChecked(self.s.browser_auto)
+        self.browser_auto.toggled.connect(lambda on: self._set("browser_auto", on))
+        gl.addWidget(self.browser_auto)
 
         row = QHBoxLayout()
         row.addWidget(QLabel("Проверять экран:"))
@@ -964,6 +971,7 @@ class SettingsWindow(QWidget):
         self.conf.setValue(round(self.s.min_confidence * 100))
         (self.prof_games if self.s.profile == "games" else self.prof_reading).setChecked(True)
         self.ingame.setChecked(self.s.ingame)
+        self.browser_auto.setChecked(self.s.browser_auto)
         self.ingame_games.setText(", ".join(self.s.ingame_games))
         self.ai_check.setCurrentIndex(self._ai_index())
         self.ai_gpu.setCurrentIndex(1 if self.s.ai_gpu == "off" else 0)

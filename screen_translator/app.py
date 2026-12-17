@@ -322,6 +322,11 @@ def run_gui(args) -> int:
             self._fg_timer = QTimer(self)
             self._fg_timer.timeout.connect(self._log_foreground)
             self._fg_timer.start(1000)
+            # «В браузере не переводить автоматически»: следим, не браузер ли впереди
+            self._browser_paused = False
+            self._br_timer = QTimer(self)
+            self._br_timer.timeout.connect(self._check_browser)
+            self._br_timer.start(500)
             self.link = None                 # связь с игрой (перевод внутри игры)
             self._injected: dict[int, float] = {}
             self._ingame_timer = QTimer(self)
@@ -366,7 +371,7 @@ def run_gui(args) -> int:
             self.worker.can_watch = lambda: (getattr(self, "link", None) is None and self.overlay.sink is None
                                              and bool(self.overlay.capture_excluded))
             self.worker.start()
-            if self.running and s.mode == "auto":
+            if self._want_auto():
                 self.worker.set_auto(True)
 
         def _update_own_rects(self) -> None:
@@ -461,6 +466,23 @@ def run_gui(args) -> int:
             if self.worker:
                 self.worker.reset()
 
+        def _want_auto(self) -> bool:
+            return self.running and self.settings.mode == "auto" and not getattr(self, "_browser_paused", False)
+
+        def _check_browser(self) -> None:
+            """Сайты лучше переводит сам браузер: если так выбрано, в его окне автоматический перевод стоит,
+            а клавиша «Перевести сейчас» и лупа работают как обычно."""
+            paused = (not self.settings.browser_auto and winutil.IS_WIN
+                      and winutil.foreground_exe() in winutil.BROWSERS)
+            if paused == self._browser_paused:
+                return
+            self._browser_paused = paused
+            log.info("браузер впереди: автоматический перевод %s", "на паузе" if paused else "снова работает")
+            if self.worker:
+                self.worker.set_auto(self._want_auto())
+            if paused and not self._manual_shown:
+                self.overlay.clear()
+
         def _log_foreground(self) -> None:
             """Журнал для разбора «перевод пропадает, когда активна игра»: какое окно впереди и выше ли перевод."""
             if not winutil.IS_WIN or not self.overlay.isVisible():
@@ -536,7 +558,7 @@ def run_gui(args) -> int:
         def set_running(self, on: bool) -> None:
             self.running = on
             if self.worker:
-                self.worker.set_auto(on and self.settings.mode == "auto")
+                self.worker.set_auto(on and self.settings.mode == "auto" and not getattr(self, "_browser_paused", False))
             if not on:
                 self._manual_shown = False
                 self.overlay.clear()
@@ -678,7 +700,7 @@ def run_gui(args) -> int:
             if "mode" in keys:
                 self._manual_shown = False
                 if self.worker:
-                    self.worker.set_auto(self.running and s.mode == "auto")
+                    self.worker.set_auto(self._want_auto())
                 if self.running:
                     self.set_running(True)
                 self.act_mode_auto.setChecked(s.mode == "auto")

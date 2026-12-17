@@ -73,6 +73,7 @@ class Settings:
     ai: bool = False                   # уточнять перевод ИИ (TranslateGemma), если модель скачана
     ai_show: str = "ai"                # ai — показывать только перевод ИИ; both — сначала быстрый, потом ИИ
     ai_gpu: str = "auto"               # где работает ИИ: auto (там же, где распознавание) / off (процессор)
+    browser_auto: bool = True          # в окне браузера переводить автоматически (выкл. — только клавиша и лупа)
     ingame: bool = True                # показывать перевод внутри игры (полноэкранный режим) для игр из списка
     ingame_games: list[str] = field(default_factory=lambda: ["BattleBrothers.exe"])
 
@@ -106,6 +107,7 @@ class Settings:
         if not isinstance(self.profiles, dict):
             self.profiles = {}
         self.ingame = bool(self.ingame)
+        self.browser_auto = bool(self.browser_auto)
         if not isinstance(self.ingame_games, list):
             self.ingame_games = list(d.ingame_games)
         self.ingame_games = [str(x).strip() for x in self.ingame_games if str(x).strip()][:20]
