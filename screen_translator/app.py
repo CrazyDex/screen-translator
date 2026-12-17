@@ -86,10 +86,23 @@ def make_llm(s: config.Settings):
     if not s.ai or not L.available():
         return None
 
-    def build(engine):
-        server = L.LlmServer(L.server_exe(), L.model_path(), gpu=s.ai_gpu, threads=s.cpu_threads)
-        server.start()
-        return L.LlmTranslator(server, engine.translator.glossary, paths.data_dir() / "ai-cache.json")
+    def build(engine, gpu: str | None = None):
+        server = L.LlmServer(L.server_exe(), L.model_path(), gpu=config.ai_device(s) if gpu is None else gpu,
+                             threads=s.cpu_threads)
+        note = ""
+        try:
+            server.start()
+        except L.LlmError:
+            if server.device != "gpu":
+                raise
+            # На видеокарте не поднялся (не хватило памяти, драйвер сбросил карту) — тот же ИИ на процессоре.
+            log.warning("ИИ не запустился на видеокарте %s — запускаю на процессоре", server.device_name)
+            note = f"ИИ не запустился на видеокарте {server.device_name} и работает на процессоре."
+            server = L.LlmServer(L.server_exe(), L.model_path(), gpu="off", threads=s.cpu_threads)
+            server.start()
+        lt = L.LlmTranslator(server, engine.translator.glossary, paths.data_dir() / "ai-cache.json")
+        lt.note = note
+        return lt
     return build
 
 
@@ -120,7 +133,7 @@ def selftest(image: str, out: str | None, ai: bool = False) -> int:
             print("ИИ-переводчик не найден (llama-server или модель)", file=sys.stderr)
             return 4
         t1 = time.perf_counter()
-        server = L.LlmServer(L.server_exe(), L.model_path(), gpu=s.ai_gpu, threads=s.cpu_threads)
+        server = L.LlmServer(L.server_exe(), L.model_path(), gpu=config.ai_device(s), threads=s.cpu_threads)
         server.start()
         try:
             lt = L.LlmTranslator(server, eng.translator.glossary)
@@ -320,6 +333,11 @@ def run_gui(args) -> int:
             self._fg_timer = QTimer(self)
             self._fg_timer.timeout.connect(self._log_foreground)
             self._fg_timer.start(1000)
+            # «В браузере не переводить автоматически»: следим, не браузер ли впереди
+            self._browser_paused = False
+            self._br_timer = QTimer(self)
+            self._br_timer.timeout.connect(self._check_browser)
+            self._br_timer.start(500)
             self.link = None                 # связь с игрой (перевод внутри игры)
             self._injected: dict[int, float] = {}
             self._ingame_timer = QTimer(self)
@@ -365,7 +383,7 @@ def run_gui(args) -> int:
             self.worker.can_watch = lambda: (getattr(self, "link", None) is None and self.overlay.sink is None
                                              and bool(self.overlay.capture_excluded))
             self.worker.start()
-            if self.running and s.mode == "auto":
+            if self._want_auto():
                 self.worker.set_auto(True)
 
         # ----- расширение браузера -----
@@ -527,6 +545,23 @@ def run_gui(args) -> int:
             if self.worker:
                 self.worker.reset()
 
+        def _want_auto(self) -> bool:
+            return self.running and self.settings.mode == "auto" and not getattr(self, "_browser_paused", False)
+
+        def _check_browser(self) -> None:
+            """Сайты лучше переводит сам браузер: если так выбрано, в его окне автоматический перевод стоит,
+            а клавиша «Перевести сейчас» и лупа работают как обычно."""
+            paused = (not self.settings.browser_auto and winutil.IS_WIN
+                      and winutil.foreground_exe() in winutil.BROWSERS)
+            if paused == self._browser_paused:
+                return
+            self._browser_paused = paused
+            log.info("браузер впереди: автоматический перевод %s", "на паузе" if paused else "снова работает")
+            if self.worker:
+                self.worker.set_auto(self._want_auto())
+            if paused and not self._manual_shown:
+                self.overlay.clear()
+
         def _log_foreground(self) -> None:
             """Журнал для разбора «перевод пропадает, когда активна игра»: какое окно впереди и выше ли перевод."""
             if not winutil.IS_WIN or not self.overlay.isVisible():
@@ -602,7 +637,7 @@ def run_gui(args) -> int:
         def set_running(self, on: bool) -> None:
             self.running = on
             if self.worker:
-                self.worker.set_auto(on and self.settings.mode == "auto")
+                self.worker.set_auto(on and self.settings.mode == "auto" and not getattr(self, "_browser_paused", False))
             if not on:
                 self._manual_shown = False
                 self.overlay.clear()
@@ -744,7 +779,7 @@ def run_gui(args) -> int:
             if "mode" in keys:
                 self._manual_shown = False
                 if self.worker:
-                    self.worker.set_auto(self.running and s.mode == "auto")
+                    self.worker.set_auto(self._want_auto())
                 if self.running:
                     self.set_running(True)
                 self.act_mode_auto.setChecked(s.mode == "auto")

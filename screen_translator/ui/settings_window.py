@@ -213,13 +213,18 @@ class SettingsWindow(QWidget):
         row = QHBoxLayout()
         row.addWidget(QLabel("ИИ работает на:"))
         self.ai_gpu = tip(QComboBox(), "Видеокарта — быстро, но занимает ≈3 ГБ видеопамяти (игре остаётся меньше).\n"
-                                       "Процессор — медленно, зато видеокарта свободна.")
-        self.ai_gpu.addItems(["Выбрать самому (видеокарта, если есть)", "Видеокарте", "Процессоре"])
-        self.ai_gpu.setCurrentIndex(["auto", "on", "off"].index(self.s.ai_gpu))
-        self.ai_gpu.currentIndexChanged.connect(lambda i: self._set("ai_gpu", ["auto", "on", "off"][i]))
+                                       "Процессор — медленно, зато видеокарта свободна.\n"
+                                       "Какая видеокарта — выбирается в «Скорость → Видеокарта».")
+        self.ai_gpu.addItems(["Той же видеокарте, что и распознавание", "Процессоре"])
+        self.ai_gpu.setCurrentIndex(1 if self.s.ai_gpu == "off" else 0)
+        self.ai_gpu.currentIndexChanged.connect(lambda i: self._set("ai_gpu", ["auto", "off"][i]))
         row.addWidget(self.ai_gpu)
         row.addStretch(1)
         gl.addLayout(row)
+        # Видеокарта не потянет ИИ (мало видеопамяти, встроенная) — пункт недоступен и сказано почему.
+        self.ai_gpu_lbl = muted("")
+        self.ai_gpu_lbl.setWordWrap(True)
+        gl.addWidget(self.ai_gpu_lbl)
         row = QHBoxLayout()
         self.ai_btn = tip(QPushButton("Скачать модель ИИ (≈2,5 ГБ)"),
                           "Модель скачивается один раз с Hugging Face и проверяется по контрольной сумме.\n"
@@ -256,6 +261,13 @@ class SettingsWindow(QWidget):
         self.mode_auto.toggled.connect(lambda on: self._set("mode", "auto" if on else "manual"))
         gl.addWidget(self.mode_auto)
         gl.addWidget(self.mode_manual)
+        self.browser_auto = tip(QCheckBox("Переводить сайты в браузере автоматически"),
+                                "Выключите, если сайты переводите встроенным переводчиком браузера (он подставляет\n"
+                                "перевод прямо в страницу). Тогда в окне Chrome, Edge, Firefox, Яндекс Браузера и других\n"
+                                "программа сама ничего не переводит, но клавиша «Перевести сейчас» и лупа работают.")
+        self.browser_auto.setChecked(self.s.browser_auto)
+        self.browser_auto.toggled.connect(lambda on: self._set("browser_auto", on))
+        gl.addWidget(self.browser_auto)
 
         row = QHBoxLayout()
         row.addWidget(QLabel("Проверять экран:"))
@@ -811,13 +823,13 @@ class SettingsWindow(QWidget):
 
         g = QGroupBox("Скорость")
         f = QFormLayout(g)
-        self.gpu = tip(QComboBox(), "Видеокарта ускоряет распознавание и перевод в несколько раз.\n"
-                                    "«Автоматически» — использовать, если получится, иначе процессор.")
-        for label, val in (("Автоматически", "auto"), ("Видеокарта", "on"), ("Только процессор", "off")):
-            self.gpu.addItem(label, val)
-        self.gpu.setCurrentIndex(["auto", "on", "off"].index(self.s.gpu))
+        self.gpu = tip(QComboBox(), "На чём считать распознавание и ИИ-перевод. Видеокарта быстрее в несколько раз.\n"
+                                    "«Автоматически» — самая мощная видеокарта компьютера (игровая, если есть).\n"
+                                    "Быстрый перевод ускоряется только на NVIDIA, на других видеокартах он идёт на процессоре.")
+        self._fill_gpu()
+        self._ai_gpu_fit()
         self.gpu.currentIndexChanged.connect(lambda i: self._set("gpu", self.gpu.itemData(i)))
-        f.addRow("Ускорение:", self.gpu)
+        f.addRow("Видеокарта:", self.gpu)
         self.threads = tip(QSpinBox(), "Сколько ядер процессора отдать переводчику.\n"
                                        "«Авто» — половина ядер, чтобы игре хватило остальных.")
         self.threads.setRange(0, os.cpu_count() or 8)
@@ -914,6 +926,37 @@ class SettingsWindow(QWidget):
         if state == "downloading":
             self.cuda_bar.setValue(progress)
 
+    def _ai_gpu_fit(self) -> None:
+        """Пункт «ИИ на видеокарте» доступен, только если на выбранной видеокарте хватает видеопамяти."""
+        from screen_translator import gpus
+        ok, why = gpus.ai_fit(gpus.resolve(self.s.gpu))
+        item = self.ai_gpu.model().item(0)
+        if item is not None:
+            item.setEnabled(ok)
+        if not ok and self.ai_gpu.currentIndex() == 0:
+            self.ai_gpu.blockSignals(True)
+            self.ai_gpu.setCurrentIndex(1)
+            self.ai_gpu.blockSignals(False)
+        self.ai_gpu_lbl.setText(why if self.s.gpu != "off" else "")
+        self.ai_gpu_lbl.setVisible(bool(self.ai_gpu_lbl.text()))
+
+    def _fill_gpu(self) -> None:
+        """Список видеокарт этого компьютера: «Автоматически», каждая найденная и «Только процессор»."""
+        from screen_translator import gpus
+        ads = gpus.list_adapters()
+        b = gpus.best(ads)
+        cur = gpus.normalize(self.s.gpu)
+        self.gpu.blockSignals(True)
+        self.gpu.clear()
+        self.gpu.addItem(f"Автоматически ({b.name})" if b else "Автоматически", "auto")
+        for a in ads:
+            self.gpu.addItem(a.label, f"gpu:{a.name}")
+        if cur.startswith("gpu:") and self.gpu.findData(cur) < 0:
+            self.gpu.addItem(f"{cur[4:]} — не найдена, работает процессор", cur)
+        self.gpu.addItem("Только процессор", "off")
+        self.gpu.setCurrentIndex(max(0, self.gpu.findData(cur)))
+        self.gpu.blockSignals(False)
+
     def set_devices_text(self, text: str) -> None:
         self.dev_lbl.setText(text)
 
@@ -924,6 +967,8 @@ class SettingsWindow(QWidget):
         setattr(self.s, key, value)
         if key == "area":
             self._update_region_lbl()
+        if key == "gpu":
+            self._ai_gpu_fit()
         self.changed(key)
 
     def region_changed(self) -> None:
@@ -960,15 +1005,17 @@ class SettingsWindow(QWidget):
         self.theme_combo.setCurrentIndex(["system", "dark", "light"].index(self.s.theme))
         self.autostart.setChecked(self.s.autostart)
         self.upd.setChecked(self.s.check_updates)
-        self.gpu.setCurrentIndex(["auto", "on", "off"].index(self.s.gpu))
+        self._fill_gpu()
         self.threads.setValue(self.s.cpu_threads)
         self.conf.setValue(round(self.s.min_confidence * 100))
         (self.prof_games if self.s.profile == "games" else self.prof_reading).setChecked(True)
         self.ingame.setChecked(self.s.ingame)
         (self.sites_screen if self.s.sites_mode == "screen" else self.sites_ext).setChecked(True)
+        self.browser_auto.setChecked(self.s.browser_auto)
         self.ingame_games.setText(", ".join(self.s.ingame_games))
         self.ai_check.setCurrentIndex(self._ai_index())
-        self.ai_gpu.setCurrentIndex(["auto", "on", "off"].index(self.s.ai_gpu))
+        self.ai_gpu.setCurrentIndex(1 if self.s.ai_gpu == "off" else 0)
+        self._ai_gpu_fit()
         (self.area_region if self.s.area == "region" and self.s.region else self.area_screen).setChecked(True)
         i = self.monitor.findData(self.s.monitor)
         self.monitor.setCurrentIndex(max(0, i))

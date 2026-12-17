@@ -344,6 +344,38 @@ def taskbar_parts() -> list[tuple[int, int, int, int]]:
     return out
 
 
+BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "browser.exe", "brave.exe", "vivaldi.exe",
+            "yandex.exe", "arc.exe", "chromium.exe", "waterfox.exe", "librewolf.exe"}
+
+
+def foreground_exe() -> str:
+    """Имя exe окна переднего плана (chrome.exe), или пустая строка."""
+    if not IS_WIN:
+        return ""
+    try:
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        fg = user32.GetForegroundWindow()
+        if not fg:
+            return ""
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
+        k32 = ctypes.windll.kernel32
+        k32.OpenProcess.restype = wintypes.HANDLE
+        h = k32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(520)
+            n = wintypes.DWORD(520)
+            if not k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
+                return ""
+            return buf.value.replace("/", "\\").rsplit("\\", 1)[-1].lower()
+        finally:
+            k32.CloseHandle(h)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def foreground_info(overlay_hwnd: int = 0) -> dict | None:
     """Что сейчас на переднем плане — для журнала: окно, его стиль, на весь ли экран, выше ли наш перевод."""
     if not IS_WIN:

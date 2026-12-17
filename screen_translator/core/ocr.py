@@ -74,8 +74,12 @@ class Ocr:
         self.device = "cpu"
         self.engine = None
         self._dml_cfg = None
-        if gpu in ("auto", "on") and _dml_available():
-            for cfg in (_DML_FAST, None):  # старый onnxruntime не знает выбора видеокарты — тогда как раньше
+        from screen_translator import gpus
+        card = gpus.resolve(gpu)
+        if card is not None and _dml_available():
+            log.info("Распознавание: видеокарта %s", card.name)
+            # номер адаптера DirectX — та самая видеокарта, что выбрана в настройках
+            for cfg in [{"device_id": str(card.index)}] + ([_DML_FAST] if gpus.normalize(gpu) == "auto" else []):
                 try:
                     with _DmlChoice(cfg):
                         self.engine = RapidOCR(params={**base, "EngineConfig.onnxruntime.use_dml": True})

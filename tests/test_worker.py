@@ -221,7 +221,8 @@ def test_playing_video_recognizes_only_the_subtitle_band():
         bands = [c for c in e.crops if c and len(c) == 1 and c[0][3] - c[0][1] < 100]
         assert bands, e.crops
         assert all(c[0][1] >= 100 for c in bands)  # полоса — внизу кадра, где был субтитр
-        assert any(c is None or c[0][3] - c[0][1] > 150 for c in e.crops[3:]), "иногда — всё видео целиком"
+        # иногда заново ищем субтитры — во всей нижней части видео, а не во всём видео (на процессоре это секунды)
+        assert any(c and c[0][1] == 110 and c[0][3] == 200 for c in e.crops[3:]), e.crops
     finally:
         w.stop()
         w.join(3)

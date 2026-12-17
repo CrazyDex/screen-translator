@@ -316,12 +316,33 @@ class LlmServer:
         self.port = 0
         self.device = "cpu"
         self.device_name = "процессор"
+        self.card = None  # видеокарта (gpus.Adapter), на которой работает ИИ
         self._lock = threading.Lock()
+
+    def _device(self) -> tuple[str, str] | None:
+        """Видеокарта для llama.cpp (Vulkan) по настройке: та же, что выбрана в списке, или None — процессор."""
+        from screen_translator import gpus
+        card = gpus.resolve(self.gpu)
+        if card is None:
+            return None
+        ok, why = gpus.ai_fit(card)
+        if not ok:
+            log.warning("ИИ на процессоре: %s", why)
+            return None
+        devs = list_devices(self.exe)
+        self.card = card
+        for d in devs:
+            if gpus.same_card(card.name, d[1]):
+                return d[0], d[1]
+        if gpus.normalize(self.gpu) == "auto":
+            return pick_device(devs)
+        log.warning("ИИ не нашёл видеокарту «%s» — работаю на процессоре", card.name)
+        return None
 
     def start(self, timeout: float = 180) -> None:
         args = [str(self.exe), "-m", str(self.model), "--host", "127.0.0.1", "-c", str(self.ctx), "-np", "1",
                 "--no-webui", "-t", str(self.threads or max(2, (os.cpu_count() or 4) // 2))]
-        dev = pick_device(list_devices(self.exe)) if self.gpu in ("auto", "on") else None
+        dev = self._device()
         if dev:
             args += ["--device", dev[0], "-ngl", "99"]
             self.device, self.device_name = "gpu", dev[1]

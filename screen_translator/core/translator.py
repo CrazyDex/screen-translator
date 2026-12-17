@@ -155,10 +155,13 @@ def _add_cuda_dll_dirs(extra: list[Path]) -> None:
 
 
 def pick_device(prefer: str = "auto", cuda_dirs: list[Path] | None = None) -> tuple[str, str]:
-    """(device, compute_type). prefer: auto / on / off."""
+    """(device, compute_type). prefer: auto / off / gpu:<название>. Быстрый перевод умеет считать только
+    на NVIDIA (CUDA): если выбрана другая видеокарта — он идёт на процессоре."""
     import ctranslate2
 
-    if prefer in ("auto", "on"):
+    from screen_translator import gpus
+    card = gpus.resolve(prefer)
+    if card is not None and card.nvidia:
         _add_cuda_dll_dirs(cuda_dirs or [])
         try:
             if ctranslate2.get_cuda_device_count() > 0:
