@@ -222,6 +222,7 @@ def project_tags(tagged: str, plain: str) -> str | None:
     acc = ""
     pairs: dict[str, tuple[int, int]] = {}
     atoms: list[tuple[str, int, bool]] = []
+    spaced: set[str] = set()  # вставки, перед которыми в переводе с метками стоял пробел
     opened = None
     for tag, p in pieces(tagged):
         if not tag:
@@ -236,6 +237,8 @@ def project_tags(tagged: str, plain: str) -> str | None:
         if kind == "x":
             m = re.search(r"\w([^\w]*)$", acc)
             atoms.append((num, len(fast_words), bool(m and m.group(1).strip())))
+            if acc[-1:].isspace():
+                spaced.add(num)
         elif not close:
             if opened is not None:
                 return None  # вложенные метки — слишком сложно, оставляем быстрый перевод
@@ -319,10 +322,11 @@ def project_tags(tagged: str, plain: str) -> str | None:
             pos = ai_words[j][1]
             if punct:
                 pos += len(re.match(r"[^\w\s]*", plain[pos:]).group(0))
+        sp = " " if num in spaced and pos > 0 and not plain[pos - 1].isspace() else ""
         if num in pairs:  # пустая ссылка
-            ins.append((pos, 1, f"<a{num}></a{num}>"))
+            ins.append((pos, 1, f"{sp}<a{num}></a{num}>"))
         else:
-            ins.append((pos, 1, f"<x{num}/>"))
+            ins.append((pos, 1, f"{sp}<x{num}/>"))
     out, last = [], 0
     for pos, _, tag in sorted(ins, key=lambda t: (t[0], t[1])):
         out.append(plain[last:pos])
