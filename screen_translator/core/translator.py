@@ -20,6 +20,9 @@ from screen_translator.core.glossary import Glossary, keep_signs
 
 log = logging.getLogger(__name__)
 
+# Меняется, когда меняется обработка перевода: старый кэш с прежними ошибками тогда не берём
+# (2 — 1.5.3: возвращаем потерянную точку в конце предложения).
+CACHE_FORMAT = 2
 LATIN = re.compile(r"[A-Za-z]")
 CYRILLIC = re.compile(r"[А-Яа-яЁё]")
 # Конец предложения: . ! ? … и закрывающая кавычка после них, затем пробел и заглавная.
@@ -118,6 +121,31 @@ def prepare(s: str) -> str:
     return t
 
 
+_END_MARKS = ".!?…"
+_CLOSERS = "\"'”’»)]"
+
+
+def _keep_end_mark(src: str, tr: str) -> str:
+    """Модель иногда теряет точку в конце предложения («Welcome to the settings menu.» → «Добро пожаловать
+    в меню настроек»), и при склейке абзаца предложения сливаются. Знак конца из оригинала возвращаем."""
+    core = src.rstrip().rstrip(_CLOSERS)
+    if not core or core[-1] not in _END_MARKS or not tr:
+        return tr
+    body = tr.rstrip()
+    tail = len(body) - len(body.rstrip(_CLOSERS))
+    head = body[:len(body) - tail] if tail else body
+    if not head:
+        return tr
+    if core.endswith(("...", "…")) and head.endswith(".") and not head.endswith(("..", "…")):
+        return head[:-1] + "…" + body[len(head):]   # «Loading...» → «Загрузка…», а не «Загрузка.»
+    if head[-1] in _END_MARKS + ":;":
+        return tr
+    mark = "…" if core.endswith(("...", "…")) else core[-1]
+    if mark == ".":
+        return body + "."   # по-русски точка — после кавычки: Он сказал «Стоп».
+    return head + mark + body[len(head):]
+
+
 def restore(src: str, tr: str) -> str:
     tr = _UNK.sub(" ", tr).strip()
     if "(" not in src:
@@ -127,6 +155,7 @@ def restore(src: str, tr: str) -> str:
         tr = tr.strip(' ."“”«»\'')
     elif _is_label(src) and not src.endswith("."):
         tr = tr.rstrip(".")
+    tr = _keep_end_mark(src, tr)
     if _is_caps(src):
         return tr.upper()
     if (one_word or _is_label(src)) and tr:
@@ -226,7 +255,8 @@ class Translator:
         try:
             raw = json.loads(self.cache_file.read_text("utf-8"))
             # Кэш годится, только если словари не менялись: иначе там старые варианты терминов.
-            if isinstance(raw, dict) and raw.get("glossary") == self.glossary.version:
+            if (isinstance(raw, dict) and raw.get("glossary") == self.glossary.version
+                    and raw.get("format") == CACHE_FORMAT):
                 self.cache.update(raw.get("items") or {})
         except (OSError, ValueError) as e:
             log.warning("Кэш переводов не прочитался: %s", e)
@@ -241,7 +271,7 @@ class Translator:
         if not self.cache_file:
             return
         with self._lock:
-            data = {"glossary": self.glossary.version, "items": dict(self.cache)}
+            data = {"glossary": self.glossary.version, "format": CACHE_FORMAT, "items": dict(self.cache)}
         try:
             self.cache_file.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.cache_file.with_suffix(".tmp")
