@@ -170,13 +170,16 @@ class Worker(threading.Thread):
         if not self._running:
             llm.server.stop()
             return
+        if hasattr(llm, "on_status"):
+            llm.on_status = self.on_status  # облако само скажет, если пропала связь или не подошёл ключ
         self.engine.llm = llm
         where = "видеокарта" if llm.server.device == "gpu" else "процессор"
         note = getattr(llm, "note", "")
         if note:
             self.on_status("warning", note)
         else:
-            self.on_status("ready", f"ИИ-переводчик готов ({where}: {llm.server.device_name})")
+            self.on_status("ready", getattr(llm, "ready_text", None)
+                           or f"ИИ-переводчик готов ({where}: {llm.server.device_name})")
         if llm.server.device == "gpu" and getattr(llm.server, "card", None) is not None:
             threading.Thread(target=self._vram_watch, args=(llm,), name="vram-watch", daemon=True).start()
         self._q.put(("reset", None))
@@ -260,6 +263,15 @@ class Worker(threading.Thread):
             self.on_result(part, "full")
             shown_early = True
 
+        prefetch = getattr(llm, "prefetch", None)
+        if prefetch is not None:
+            # Облако: весь экран одним запросом — быстрее, дешевле, и ИИ видит фразы вместе. Дальше абзацы
+            # берутся из памяти переводов; если облако не ответило, остаётся быстрый перевод.
+            got = self._ask_llm(llm, [blocks[i].text for i in res.pending],
+                                on_slow=show_now if quiet else None,
+                                slow_at=started + self.ai_wait_s, fn=prefetch)
+            if got is _GAVE_UP:
+                return None
         for i in res.pending:
             if not self._running or not self._q.empty() or self.engine.llm is not llm:
                 return None
@@ -316,7 +328,7 @@ class Worker(threading.Thread):
             final.shown = True  # уже показан по частям — второй раз целиком не нужен
         return final
 
-    def _ask_llm(self, llm, text: str, on_slow=None, slow_at: float = 0.0):
+    def _ask_llm(self, llm, text, on_slow=None, slow_at: float = 0.0, fn=None):
         """Один абзац ИИ на слабой видеокарте думает до 30 секунд. Ждём ответ, но бросаем ожидание, как только
         сменилась картинка или пришла команда: быстрый перевод новой подсказки не должен ждать ИИ. Брошенный
         запрос отменяем, чтобы ИИ не занимал видеокарту, пока распознаётся новый экран."""
@@ -324,7 +336,7 @@ class Worker(threading.Thread):
 
         def job():
             try:
-                box["t"] = llm.translate(text)
+                box["t"] = (fn or llm.translate)(text)
             except Exception as e:  # noqa: BLE001
                 box["e"] = e
         th = threading.Thread(target=job, name="llm-ask", daemon=True)
@@ -345,6 +357,19 @@ class Worker(threading.Thread):
         if "e" in box:
             raise box["e"]
         return box.get("t", "")
+
+    def replace_llm(self, make_llm) -> None:
+        """Сменить ИИ-переводчик на ходу (выбрали облако, ввели новый ключ), не перезагружая распознавание."""
+        def swap(_engine) -> None:
+            self._stop_llm()
+            self.make_llm = make_llm
+            self._llm_restarts = 0
+            self._llm_errors = 0
+            if make_llm and self._running:
+                threading.Thread(target=self._start_llm, name="llm-start", daemon=True).start()
+            else:
+                self._q.put(("reset", None))
+        self.call(swap)
 
     def _restart_llm(self, llm, err) -> None:
         """ИИ-переводчик упал или завис: остановить и запустить заново (не больше 3 раз за сеанс)."""

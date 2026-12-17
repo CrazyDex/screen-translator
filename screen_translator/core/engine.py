@@ -131,7 +131,7 @@ class Engine:
                 better = llm.cached(b.text)
                 if better:
                     b.translation = better
-                elif needs_llm(b.text):
+                elif (llm.wants(b.text) if hasattr(llm, "wants") else needs_llm(b.text)):
                     pending.append(len(out))
             b.bg, b.fg = sample_colors(rgb, _pad(b.box, 2, rgb.shape))
             out.append(_shift(b, frame.left, frame.top))

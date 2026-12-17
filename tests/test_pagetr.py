@@ -145,3 +145,17 @@ def test_server_rejects_websites(server):
     assert _req(srv, "/v1/status", host="evil.example:80")[0] == 403  # подмена адреса в DNS
     assert _req(srv, "/v1/translate", origin="chrome-extension://abc", body={"items": "x"})[0] == 400
     assert not calls
+
+
+class FakeCloud:
+    """Как cloud.CloudTranslator: translate(text), только английский, без меток."""
+    def translate(self, text):
+        return {"Hello world.": "Привет, весь мир."}.get(text)
+
+
+def test_page_translator_with_cloud_translator():
+    pt = PageTranslator(FakeFast(), FakeCloud())
+    out = pt.translate([{"text": "Hello <a1>world</a1>.", "lang": "en"}, {"text": "Hola mundo.", "lang": "es"}],
+                       quality="ai")
+    assert out[0] == {"text": "Привет, весь <a1>мир</a1>.", "engine": "ai"}  # ссылка встала по месту
+    assert out[1].get("error") == "need_ai"                              # облако пока только с английского

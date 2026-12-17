@@ -344,6 +344,20 @@ class PageTranslator:
     def __init__(self, fast=None, llm=None):
         self.fast = fast
         self.llm = llm
+        # Облачный переводчик (cloud.CloudTranslator) пока переводит только с английского и без меток:
+        # translate(text). ИИ на компьютере понимает и язык, и метки: translate(text, src_lang, tags).
+        self.llm_any_lang = False
+        if llm is not None:
+            import inspect
+            try:
+                self.llm_any_lang = "src_lang" in inspect.signature(llm.translate).parameters
+            except (TypeError, ValueError):
+                self.llm_any_lang = False
+
+    def _ask(self, text: str, lang: str, tags: bool) -> str | None:
+        if self.llm_any_lang:
+            return self.llm.translate(text, src_lang=lang, tags=tags)
+        return self.llm.translate(text)
 
     # --- быстрый переводчик: только английский ---
     def _fast(self, texts: list[str]) -> list[str]:
@@ -413,10 +427,10 @@ class PageTranslator:
             return None, ""
         tagged = bool(TAG.search(text))
         if tagged and lang == "en" and self.fast is not None:
-            plain = llm.translate(strip_tags(text), src_lang="en", tags=False)
+            plain = self._ask(strip_tags(text), "en", False)
             fast = self._fast_many([text])[0]
             if plain:
-                res = project_tags(fast, plain)
+                res = project_tags(fast, drop_stray_brackets(plain))
                 if res is not None:
                     return res, "ai"
                 log.debug("ссылки не перенеслись на перевод ИИ: %r / %r", fast, plain)
@@ -427,15 +441,14 @@ class PageTranslator:
             # подсказкой, где ссылки, а сам текст — перевод без меток.
             marked = self._llm_tagged(text, lang, tagged)
             if marked is not None and well_formed(text, marked):
-                plain = llm.translate(strip_tags(text), src_lang=lang, tags=False)
+                plain = self._ask(strip_tags(text), lang, False)
                 res = project_tags(marked, drop_stray_brackets(plain)) if plain else None
                 return (res if res is not None else marked), "ai"
             return marked, "ai"
         return self._llm_tagged(text, lang, tagged), "ai"
 
     def _llm_tagged(self, text: str, lang: str, tagged: bool) -> str | None:
-        llm = self.llm
-        tr = llm.translate(text, src_lang=lang, tags=tagged)
+        tr = self._ask(text, lang, tagged)
         if tr is None:
             return None
         tr = drop_stray_brackets(repair_tags(tr))
@@ -447,7 +460,7 @@ class PageTranslator:
                 if tag or not has_words(p):
                     res.append(p)
                     continue
-                t = llm.translate(p.strip(), src_lang=lang, tags=False)
+                t = self._ask(p.strip(), lang, False)
                 res.append(_join_piece(p, t) if t else p)
             tr = "".join(res)
         return tr
@@ -472,7 +485,10 @@ class PageTranslator:
             if lang in ("", "en") and self.llm is None and self.fast is not None:
                 fast_idx.append(i)  # просили ИИ, а он не запущен — английский переведёт быстрый
                 continue
-            if self.llm is None:
+            if self.llm is None or (lang != "en" and not self.llm_any_lang):
+                if lang == "" and self.fast is not None:
+                    fast_idx.append(i)
+                    continue
                 res[i] = {"text": None, "engine": None, "error": "need_ai"}
                 continue
             try:

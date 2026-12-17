@@ -83,6 +83,8 @@ def make_llm(s: config.Settings):
     """Фабрика ИИ-переводчика для потока перевода, или None, если ИИ выключен или не скачан."""
     from screen_translator.core import llm as L
 
+    if s.ai and s.ai_engine == "cloud":
+        return make_cloud(s)
     if not s.ai or not L.available():
         return None
 
@@ -104,6 +106,29 @@ def make_llm(s: config.Settings):
         lt.note = note
         return lt
     return build
+
+
+def make_cloud(s: config.Settings):
+    """Фабрика облачного переводчика: тот же вид, что у ИИ на компьютере (см. core/cloud.py)."""
+    from screen_translator.core import cloud as C
+
+    provider = s.cloud_provider
+    client = C.Client(provider, C.unprotect(s.cloud_keys.get(provider, "")),
+                      url=s.cloud_url if provider == "custom" else "", model=s.cloud_models.get(provider, ""))
+    usage = C.Usage(paths.data_dir() / "cloud-usage.json")
+    limit, blocked = s.cloud_limit_k * 1000, C.make_blocked(s.cloud_exclude)
+
+    def build(engine, gpu: str | None = None):  # gpu — для вида как у ИИ на компьютере, облаку не нужен
+        miss = client.check_config()
+        if miss:
+            raise RuntimeError(f"Облачный перевод не настроен: {miss}. Откройте настройки → «ИИ-переводчик».")
+        return C.CloudTranslator(client, engine.translator.glossary, paths.data_dir() / "cloud-cache.json",
+                                 usage=usage, limit_chars=limit, blocked=blocked)
+    return build
+
+
+CLOUD_KEYS = {"ai_engine", "cloud_provider", "cloud_keys", "cloud_url", "cloud_models", "cloud_limit_k",
+              "cloud_exclude"}
 
 
 def selftest(image: str, out: str | None, ai: bool = False) -> int:
@@ -797,8 +822,11 @@ def run_gui(args) -> int:
                 self._set_link(None)
             if "ai_show" in keys and self.worker:
                 self.worker.ai_only = s.ai_show == "ai"
-            if keys & {"gpu", "cpu_threads", "ai", "ai_gpu"}:
+            if keys & {"gpu", "cpu_threads"} or (keys & {"ai", "ai_gpu"} and s.ai_engine == "local"):
                 self.start_worker()
+            elif keys & (CLOUD_KEYS | {"ai", "ai_gpu"}) and self.worker:
+                # ИИ включили/выключили или поменяли облако — распознавание перезагружать незачем
+                self.worker.replace_llm(make_llm(s))
             if "profile" in keys:
                 self._update_profile_menu()
             if "theme" in keys:
