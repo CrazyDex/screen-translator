@@ -645,10 +645,16 @@ class Worker(threading.Thread):
             log.debug("видео на экране: %s (по движению: %s)", self._video, vid)
             self._band_steps = 0
             self._band_scan = True
-            return plan
+            if vid is None:
+                return plan
+            # Субтитры ищем только в нижней части видео: распознавать всё видео (или весь экран) на процессоре —
+            # 6–15 с, за это время проходило несколько субтитров. Нижняя часть — за 0,5–2 с.
+            vh = vid[3] - vid[1]
+            band = (vid[0], int(vid[1] + 0.55 * vh), vid[2], vid[3])
+        else:
+            self._band_steps += 1
+            self._band_scan = False
         vid = self._video
-        self._band_steps += 1
-        self._band_scan = False
         self._band_partial = True
         others = [c for c in crops if c is not big]
         bc = (band[0] - fl, band[1] - ft, band[2] - fl, band[3] - ft)
@@ -694,6 +700,29 @@ class Worker(threading.Thread):
         if (r[2] - r[0]) < 200 or (r[3] - r[1]) < 120:
             return None  # мелкая анимация, а не видео
         return r
+
+    def _calm_video_text(self, res) -> None:
+        """Идёт видео с субтитрами: надпись на самой картинке вне полосы субтитров (подсказка YouTube,
+        значок, мелькнувшая вывеска) показываем, только если она видна второй кадр подряд. Иначе такие
+        плашки вспыхивали и гасли поверх видео. Субтитры и всё вне видео — без задержки."""
+        v, band = self._video, self._band
+        if not self._moving or v is None or band is None:
+            self._vid_seen = set()
+            return
+        seen = getattr(self, "_vid_seen", set())
+        now, out = set(), []
+        for b in res.blocks:
+            x0, y0, x1, y1 = b.box
+            inside = v[0] <= x0 and v[1] <= y0 and x1 <= v[2] and y1 <= v[3]
+            in_band = y0 >= band[1] - 2 and y1 <= band[3] + 2
+            if inside and not in_band:
+                now.add(b.text)
+                if b.text not in seen:
+                    continue
+            out.append(b)
+        self._vid_seen = now
+        if len(out) != len(res.blocks):
+            res.blocks[:] = out
 
     def _learn_band(self, res) -> None:
         if not self._moving or self._video is None:
@@ -840,6 +869,7 @@ class Worker(threading.Thread):
             res = self.engine.process(frame, self.spec.min_score)
         if lens is None:
             self._learn_band(res)
+            self._calm_video_text(res)
         gray = small_gray(frame.bgr)
         self._refine_frame = (thumb, gray, area)  # кадр, который сейчас уточняет ИИ
         if time.monotonic() - self._saved_at > 300:  # память переводов — на диск раз в 5 минут
