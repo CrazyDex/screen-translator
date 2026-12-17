@@ -472,7 +472,7 @@ class Worker(threading.Thread):
             if not res or not res.blocks:
                 self._last_thumb = thumb
                 return
-            new = self._follow(res, area, last_thumb, thumb, last_gray, gray)
+            new = self._hold_subs(res, self._follow(res, area, last_thumb, thumb, last_gray, gray))
             self._last_thumb, self._last_gray = thumb, gray
             if new is not None:
                 log.debug("сторож: экран сменился, осталось абзацев %d из %d", len(new.blocks), len(res.blocks))
@@ -490,6 +490,25 @@ class Worker(threading.Thread):
         if old_gray is None and float(changed_cells(old_thumb, thumb).mean()) > 0.3:
             return True
         return bool(stale_blocks(blocks, area, old_thumb, thumb, old_gray=old_gray, new_gray=gray))
+
+    def _hold_subs(self, res: Result, new: Result | None) -> Result | None:
+        """Идёт видео: перевод субтитра держим, пока не готов перевод следующего. Автосубтитры YouTube
+        дописываются по слову — под плашкой текст меняется каждые полсекунды, и плашка снималась почти
+        сразу после показа: перевод мелькал и его не успевали прочесть. Пропал субтитр совсем — плашку
+        уберёт следующее распознавание полосы (через доли секунды)."""
+        band = self._band
+        if new is None or not self._moving or band is None or new.hidden is None:
+            return new
+        ids = {id(b) for b in new.blocks}
+        held = [b for b in res.blocks if id(b) not in ids and b.box[1] >= band[1] - 2 and b.box[3] <= band[3] + 2]
+        if not held:
+            return new
+        blocks = list(new.blocks) + held
+        if len(blocks) == len(res.blocks):
+            return None
+        hb = {tuple(b.box) for b in held}
+        return Result(blocks, new.monitor, new.area, new.ocr_ms, new.mt_ms, new.stats, [], holes=list(new.holes),
+                      hidden=[h for h in new.hidden if tuple(h) not in hb])
 
     @staticmethod
     def _follow(res: Result, area, old_thumb, thumb, old_gray, gray) -> Result | None:
@@ -559,7 +578,7 @@ class Worker(threading.Thread):
                 if res0 and res0.blocks and area == self._last_area and self._last_thumb is not None \
                         and changed(self._last_thumb, thumb):
                     gray = small_gray(frame.bgr)
-                    new = self._follow(res0, area, self._last_thumb, thumb, self._last_gray, gray)
+                    new = self._hold_subs(res0, self._follow(res0, area, self._last_thumb, thumb, self._last_gray, gray))
                     self._last_thumb, self._last_gray = thumb, gray
                     self._retranslate = True  # миниатюра уже новая, но сам кадр ещё не переведён
                     if new is not None:
@@ -721,7 +740,21 @@ class Worker(threading.Thread):
                     continue
             out.append(b)
         self._vid_seen = now
-        if len(out) != len(res.blocks):
+        # Строка субтитра прокручивается (автосубтитры YouTube уезжают вверх) — на этом кадре полоса не
+        # прочиталась. Один такой кадр держим прошлый перевод, иначе плашка гасла и вспыхивала каждую секунду.
+        def in_band(b):
+            return b.box[1] >= band[1] - 2 and b.box[3] <= band[3] + 2
+        if any(in_band(b) for b in out):
+            self._sub_miss = 0
+        else:
+            prev = self._last_result
+            held = [b for b in (prev.blocks if prev else []) if in_band(b)]
+            if held and getattr(self, "_sub_miss", 0) < 1:
+                self._sub_miss = getattr(self, "_sub_miss", 0) + 1
+                out += held
+            else:
+                self._sub_miss = 0
+        if len(out) != len(res.blocks) or any(a is not b for a, b in zip(out, res.blocks)):
             res.blocks[:] = out
 
     def _learn_band(self, res) -> None:
@@ -813,7 +846,7 @@ class Worker(threading.Thread):
             self._base_thumb, self._base_area, self._base_result = thumb, area, res
             seen = self._watch_seen if self._screen_changed else None
             if seen is not None and seen[2] == area:
-                new = self._follow(res, area, thumb, seen[0], gray, seen[1])
+                new = self._hold_subs(res, self._follow(res, area, thumb, seen[0], gray, seen[1]))
                 if new is not None:
                     res = new
                 thumb, gray = seen[0], seen[1]
