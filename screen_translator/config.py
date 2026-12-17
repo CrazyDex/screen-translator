@@ -20,8 +20,10 @@ GPU_CHOICES = ("auto", "on", "off")
 PROFILES = ("games", "reading")
 PROFILE_NAMES = {"games": "Игры", "reading": "Сайты и программы"}
 # Что меняется при смене профиля. Свои правки в каждом профиле запоминаются отдельно.
-PROFILE_KEYS = ("mode", "interval_ms", "display", "ai", "glossaries", "area", "region", "manual_hide_s",
-                "min_confidence")
+PROFILE_KEYS = ("mode", "interval_ms", "display", "ai", "ai_engine", "glossaries", "area", "region",
+                "manual_hide_s", "min_confidence")
+AI_ENGINES = ("local", "cloud")
+CLOUD_PROVIDERS = ("yandex", "gemini", "openai", "custom")
 PROFILE_PRESETS = {
     # Игры: быстро, сам следит за экраном, игровой словарь включён.
     "games": {"mode": "auto", "interval_ms": 700, "display": "over", "ai": False,
@@ -30,6 +32,10 @@ PROFILE_PRESETS = {
     "reading": {"mode": "manual", "interval_ms": 1500, "display": "over", "ai": True,
                 "glossaries": {"general": True, "games": False}, "area": "screen", "manual_hide_s": 0},
 }
+
+# Программы, текст из которых никогда не уходит в облако (то же, что core.cloud.DEFAULT_EXCLUDE)
+CLOUD_EXCLUDE = ("KeePass.exe", "KeePassXC.exe", "1Password.exe", "Bitwarden.exe", "Telegram.exe",
+                 "WhatsApp.exe", "Signal.exe")
 
 
 @dataclass
@@ -72,6 +78,14 @@ class Settings:
     ai: bool = False                   # уточнять перевод ИИ (TranslateGemma), если модель скачана
     ai_show: str = "ai"                # ai — показывать только перевод ИИ; both — сначала быстрый, потом ИИ
     ai_gpu: str = "auto"               # где работает ИИ: auto / on (видеокарта) / off (процессор)
+    ai_engine: str = "local"           # где работает ИИ: local — на этом компьютере; cloud — в облаке по интернету
+    cloud_provider: str = "yandex"     # yandex / gemini / openai / custom (любой сервис, совместимый с OpenAI)
+    cloud_keys: dict = field(default_factory=dict)    # сервис → ключ, зашифрованный средствами Windows (DPAPI)
+    cloud_url: str = ""                # адрес API для «другого сервиса»
+    cloud_models: dict = field(default_factory=dict)  # сервис → своя модель вместо стандартной
+    cloud_limit_k: int = 1000          # лимит облака в тысячах знаков за месяц (0 — без лимита)
+    cloud_privacy_ok: bool = False     # человек прочитал, что текст с экрана уходит в облако, и согласился
+    cloud_exclude: list[str] = field(default_factory=lambda: list(CLOUD_EXCLUDE))  # из этих программ — не в облако
     ingame: bool = True                # показывать перевод внутри игры (полноэкранный режим) для игр из списка
     ingame_games: list[str] = field(default_factory=lambda: ["BattleBrothers.exe"])
 
@@ -101,6 +115,21 @@ class Settings:
         self.ai = bool(self.ai)
         self.ai_show = pick(self.ai_show, ("ai", "both"), d.ai_show)
         self.profile = pick(self.profile, PROFILES, d.profile)
+        self.ai_engine = pick(self.ai_engine, AI_ENGINES, d.ai_engine)
+        self.cloud_provider = pick(self.cloud_provider, CLOUD_PROVIDERS, d.cloud_provider)
+        if not isinstance(self.cloud_keys, dict):
+            self.cloud_keys = {}
+        self.cloud_keys = {k: v for k, v in self.cloud_keys.items() if k in CLOUD_PROVIDERS and isinstance(v, str)}
+        if not isinstance(self.cloud_models, dict):
+            self.cloud_models = {}
+        self.cloud_models = {k: str(v).strip()[:120] for k, v in self.cloud_models.items()
+                             if k in CLOUD_PROVIDERS and isinstance(v, str) and v.strip()}
+        self.cloud_url = str(self.cloud_url or "").strip()[:300]
+        self.cloud_limit_k = int(min(1_000_000, max(0, _num(self.cloud_limit_k, d.cloud_limit_k))))
+        self.cloud_privacy_ok = bool(self.cloud_privacy_ok)
+        if not isinstance(self.cloud_exclude, list):
+            self.cloud_exclude = list(d.cloud_exclude)
+        self.cloud_exclude = [str(x).strip() for x in self.cloud_exclude if str(x).strip()][:50]
         if not isinstance(self.profiles, dict):
             self.profiles = {}
         self.ingame = bool(self.ingame)

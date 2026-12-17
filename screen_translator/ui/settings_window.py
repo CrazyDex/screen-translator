@@ -210,6 +210,14 @@ class SettingsWindow(QWidget):
         row.addWidget(self.ai_check)
         row.addStretch(1)
         gl.addLayout(row)
+        from screen_translator.ui.cloud_box import CloudBox
+        self.cloud = CloudBox(self)
+        gl.addLayout(self.cloud.engine_row)
+        self.ai_local = QWidget()  # всё про ИИ на компьютере: прячется, когда ИИ в облаке
+        local = QVBoxLayout(self.ai_local)
+        local.setContentsMargins(0, 0, 0, 0)
+        gl.addWidget(self.ai_local)
+        gl = local
         row = QHBoxLayout()
         row.addWidget(QLabel("ИИ работает на:"))
         self.ai_gpu = tip(QComboBox(), "Видеокарта — быстро, но занимает ≈3 ГБ видеопамяти (игре остаётся меньше).\n"
@@ -238,6 +246,7 @@ class SettingsWindow(QWidget):
         self.ai_bar.hide()
         gl.addWidget(self.ai_bar)
         v.addWidget(g)
+        v.addWidget(self.cloud.group)
         self.ctl.ai_state.connect(self.on_ai_state)
         self.on_ai_state(*self.ctl.ai_state_now())
 
@@ -850,9 +859,17 @@ class SettingsWindow(QWidget):
         self.ai_bar.setVisible(state == "downloading")
         if state == "downloading":
             self.ai_bar.setValue(progress)
-        ok = state != "unsupported"
+        cloud = self.s.ai_engine == "cloud"
+        ok = state != "unsupported" or cloud
         self.ai_check.setEnabled(ok)
         self.ai_gpu.setEnabled(ok)
+        if hasattr(self, "ai_local"):
+            self.ai_local.setVisible(not cloud)
+
+    def sync_ai_mode(self) -> None:
+        self.ai_check.blockSignals(True)
+        self.ai_check.setCurrentIndex(self._ai_index())
+        self.ai_check.blockSignals(False)
 
     def _ai_index(self) -> int:
         return 0 if not self.s.ai else (1 if self.s.ai_show == "both" else 2)
@@ -929,6 +946,8 @@ class SettingsWindow(QWidget):
         self.ingame_games.setText(", ".join(self.s.ingame_games))
         self.ai_check.setCurrentIndex(self._ai_index())
         self.ai_gpu.setCurrentIndex(["auto", "on", "off"].index(self.s.ai_gpu))
+        self.cloud.reload()
+        self.on_ai_state(*self.ctl.ai_state_now())
         (self.area_region if self.s.area == "region" and self.s.region else self.area_screen).setChecked(True)
         i = self.monitor.findData(self.s.monitor)
         self.monitor.setCurrentIndex(max(0, i))
