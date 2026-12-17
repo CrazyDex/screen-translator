@@ -173,14 +173,58 @@ class Worker(threading.Thread):
         if hasattr(llm, "on_status"):
             llm.on_status = self.on_status  # облако само скажет, если пропала связь или не подошёл ключ
         self.engine.llm = llm
-        ready = getattr(llm, "ready_text", None)
-        if not ready:
-            where = "видеокарта" if llm.server.device == "gpu" else "процессор"
-            ready = f"ИИ-переводчик готов ({where}: {llm.server.device_name})"
-        self.on_status("ready", ready)
+        where = "видеокарта" if llm.server.device == "gpu" else "процессор"
+        note = getattr(llm, "note", "")
+        if note:
+            self.on_status("warning", note)
+        else:
+            self.on_status("ready", getattr(llm, "ready_text", None)
+                           or f"ИИ-переводчик готов ({where}: {llm.server.device_name})")
+        if llm.server.device == "gpu" and getattr(llm.server, "card", None) is not None:
+            threading.Thread(target=self._vram_watch, args=(llm,), name="vram-watch", daemon=True).start()
         self._q.put(("reset", None))
         if self.auto:
             self._q.put(("now", None))
+
+    VRAM_RESERVE_MB = 300  # свободной видеопамяти меньше — игре тесно, ИИ уходит на процессор
+
+    def _vram_watch(self, llm) -> None:
+        """ИИ на видеокарте, а игра забирает видеопамять: пока не стало тормозов и сброса драйвера,
+        переносим ИИ на процессор и говорим об этом."""
+        from screen_translator import gpus
+        card = llm.server.card
+        low = 0
+        while self._running and getattr(self.engine, "llm", None) is llm:
+            time.sleep(5)
+            try:
+                used = gpus.vram_used_mb(card)
+            except Exception:  # noqa: BLE001
+                used = None
+            if used is None:
+                continue
+            free = card.vram_mb - used
+            low = low + 1 if free < self.VRAM_RESERVE_MB else 0
+            if low < 2:
+                continue
+            log.warning("видеопамяти осталось %d МБ из %d — переношу ИИ на процессор", free, card.vram_mb)
+            self.on_status("warning", f"Видеопамяти почти не осталось ({max(free, 0)} МБ свободно): игре нужна "
+                                      "память, поэтому ИИ переношу на процессор. Перевод ИИ станет медленнее.")
+            try:
+                new = self.make_llm(self.engine, "off")
+            except Exception as e:  # noqa: BLE001
+                log.error("ИИ на процессоре не запустился: %s", e)
+                new = None
+            old = getattr(self.engine, "llm", None)
+            self.engine.llm = new
+            if old is not None:
+                try:
+                    old.save_cache()
+                except Exception:
+                    pass
+                old.server.stop()
+            if new is not None:
+                self.on_status("warning", "ИИ перенесён на процессор: видеопамять нужна игре.")
+            return
 
     def _stop_llm(self) -> None:
         llm = getattr(self.engine, "llm", None)
@@ -453,7 +497,7 @@ class Worker(threading.Thread):
             if not res or not res.blocks:
                 self._last_thumb = thumb
                 return
-            new = self._follow(res, area, last_thumb, thumb, last_gray, gray)
+            new = self._hold_subs(res, self._follow(res, area, last_thumb, thumb, last_gray, gray))
             self._last_thumb, self._last_gray = thumb, gray
             if new is not None:
                 log.debug("сторож: экран сменился, осталось абзацев %d из %d", len(new.blocks), len(res.blocks))
@@ -471,6 +515,25 @@ class Worker(threading.Thread):
         if old_gray is None and float(changed_cells(old_thumb, thumb).mean()) > 0.3:
             return True
         return bool(stale_blocks(blocks, area, old_thumb, thumb, old_gray=old_gray, new_gray=gray))
+
+    def _hold_subs(self, res: Result, new: Result | None) -> Result | None:
+        """Идёт видео: перевод субтитра держим, пока не готов перевод следующего. Автосубтитры YouTube
+        дописываются по слову — под плашкой текст меняется каждые полсекунды, и плашка снималась почти
+        сразу после показа: перевод мелькал и его не успевали прочесть. Пропал субтитр совсем — плашку
+        уберёт следующее распознавание полосы (через доли секунды)."""
+        band = self._band
+        if new is None or not self._moving or band is None or new.hidden is None:
+            return new
+        ids = {id(b) for b in new.blocks}
+        held = [b for b in res.blocks if id(b) not in ids and b.box[1] >= band[1] - 2 and b.box[3] <= band[3] + 2]
+        if not held:
+            return new
+        blocks = list(new.blocks) + held
+        if len(blocks) == len(res.blocks):
+            return None
+        hb = {tuple(b.box) for b in held}
+        return Result(blocks, new.monitor, new.area, new.ocr_ms, new.mt_ms, new.stats, [], holes=list(new.holes),
+                      hidden=[h for h in new.hidden if tuple(h) not in hb])
 
     @staticmethod
     def _follow(res: Result, area, old_thumb, thumb, old_gray, gray) -> Result | None:
@@ -540,7 +603,7 @@ class Worker(threading.Thread):
                 if res0 and res0.blocks and area == self._last_area and self._last_thumb is not None \
                         and changed(self._last_thumb, thumb):
                     gray = small_gray(frame.bgr)
-                    new = self._follow(res0, area, self._last_thumb, thumb, self._last_gray, gray)
+                    new = self._hold_subs(res0, self._follow(res0, area, self._last_thumb, thumb, self._last_gray, gray))
                     self._last_thumb, self._last_gray = thumb, gray
                     self._retranslate = True  # миниатюра уже новая, но сам кадр ещё не переведён
                     if new is not None:
@@ -626,10 +689,16 @@ class Worker(threading.Thread):
             log.debug("видео на экране: %s (по движению: %s)", self._video, vid)
             self._band_steps = 0
             self._band_scan = True
-            return plan
+            if vid is None:
+                return plan
+            # Субтитры ищем только в нижней части видео: распознавать всё видео (или весь экран) на процессоре —
+            # 6–15 с, за это время проходило несколько субтитров. Нижняя часть — за 0,5–2 с.
+            vh = vid[3] - vid[1]
+            band = (vid[0], int(vid[1] + 0.55 * vh), vid[2], vid[3])
+        else:
+            self._band_steps += 1
+            self._band_scan = False
         vid = self._video
-        self._band_steps += 1
-        self._band_scan = False
         self._band_partial = True
         others = [c for c in crops if c is not big]
         bc = (band[0] - fl, band[1] - ft, band[2] - fl, band[3] - ft)
@@ -675,6 +744,43 @@ class Worker(threading.Thread):
         if (r[2] - r[0]) < 200 or (r[3] - r[1]) < 120:
             return None  # мелкая анимация, а не видео
         return r
+
+    def _calm_video_text(self, res) -> None:
+        """Идёт видео с субтитрами: надпись на самой картинке вне полосы субтитров (подсказка YouTube,
+        значок, мелькнувшая вывеска) показываем, только если она видна второй кадр подряд. Иначе такие
+        плашки вспыхивали и гасли поверх видео. Субтитры и всё вне видео — без задержки."""
+        v, band = self._video, self._band
+        if not self._moving or v is None or band is None:
+            self._vid_seen = set()
+            return
+        seen = getattr(self, "_vid_seen", set())
+        now, out = set(), []
+        for b in res.blocks:
+            x0, y0, x1, y1 = b.box
+            inside = v[0] <= x0 and v[1] <= y0 and x1 <= v[2] and y1 <= v[3]
+            in_band = y0 >= band[1] - 2 and y1 <= band[3] + 2
+            if inside and not in_band:
+                now.add(b.text)
+                if b.text not in seen:
+                    continue
+            out.append(b)
+        self._vid_seen = now
+        # Строка субтитра прокручивается (автосубтитры YouTube уезжают вверх) — на этом кадре полоса не
+        # прочиталась. Один такой кадр держим прошлый перевод, иначе плашка гасла и вспыхивала каждую секунду.
+        def in_band(b):
+            return b.box[1] >= band[1] - 2 and b.box[3] <= band[3] + 2
+        if any(in_band(b) for b in out):
+            self._sub_miss = 0
+        else:
+            prev = self._last_result
+            held = [b for b in (prev.blocks if prev else []) if in_band(b)]
+            if held and getattr(self, "_sub_miss", 0) < 1:
+                self._sub_miss = getattr(self, "_sub_miss", 0) + 1
+                out += held
+            else:
+                self._sub_miss = 0
+        if len(out) != len(res.blocks) or any(a is not b for a, b in zip(out, res.blocks)):
+            res.blocks[:] = out
 
     def _learn_band(self, res) -> None:
         if not self._moving or self._video is None:
@@ -765,7 +871,7 @@ class Worker(threading.Thread):
             self._base_thumb, self._base_area, self._base_result = thumb, area, res
             seen = self._watch_seen if self._screen_changed else None
             if seen is not None and seen[2] == area:
-                new = self._follow(res, area, thumb, seen[0], gray, seen[1])
+                new = self._hold_subs(res, self._follow(res, area, thumb, seen[0], gray, seen[1]))
                 if new is not None:
                     res = new
                 thumb, gray = seen[0], seen[1]
@@ -821,6 +927,7 @@ class Worker(threading.Thread):
             res = self.engine.process(frame, self.spec.min_score)
         if lens is None:
             self._learn_band(res)
+            self._calm_video_text(res)
         gray = small_gray(frame.bgr)
         self._refine_frame = (thumb, gray, area)  # кадр, который сейчас уточняет ИИ
         if time.monotonic() - self._saved_at > 300:  # память переводов — на диск раз в 5 минут

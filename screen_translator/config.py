@@ -21,15 +21,16 @@ PROFILES = ("games", "reading")
 PROFILE_NAMES = {"games": "Игры", "reading": "Сайты и программы"}
 # Что меняется при смене профиля. Свои правки в каждом профиле запоминаются отдельно.
 PROFILE_KEYS = ("mode", "interval_ms", "display", "ai", "ai_engine", "glossaries", "area", "region",
-                "manual_hide_s", "min_confidence")
+                "manual_hide_s", "min_confidence", "ai_gpu")
 AI_ENGINES = ("local", "cloud")
 CLOUD_PROVIDERS = ("yandex", "gemini", "openai", "custom")
 PROFILE_PRESETS = {
-    # Игры: быстро, сам следит за экраном, игровой словарь включён.
-    "games": {"mode": "auto", "interval_ms": 700, "display": "over", "ai": False,
+    # Игры: быстро, сам следит за экраном, игровой словарь включён. ИИ (если включат) — на процессоре:
+    # видеопамять нужна игре, вдвоём им её не хватает (тормоза, вылет, сброс драйвера).
+    "games": {"mode": "auto", "interval_ms": 700, "display": "over", "ai": False, "ai_gpu": "off",
               "glossaries": {"general": True, "games": True}, "area": "screen", "manual_hide_s": 0},
     # Сайты и программы: по горячей клавише, перевод ИИ (медленнее, но лучше), без игровых словарей.
-    "reading": {"mode": "manual", "interval_ms": 1500, "display": "over", "ai": True,
+    "reading": {"mode": "manual", "interval_ms": 1500, "display": "over", "ai": True, "ai_gpu": "auto",
                 "glossaries": {"general": True, "games": False}, "area": "screen", "manual_hide_s": 0},
 }
 
@@ -72,12 +73,13 @@ class Settings:
 
     # Перевод и словари
     glossaries: dict[str, bool] = field(default_factory=lambda: {"general": True, "games": True})
-    gpu: str = "auto"                  # видеокарта для распознавания и перевода: auto / on / off
+    gpu: str = "auto"                  # видеокарта: auto (лучшая) / off (процессор) / gpu:<название>
     cpu_threads: int = 0               # 0 — подобрать самому (половина ядер, чтобы игре хватило)
     min_confidence: float = 0.6        # строки, в которых распознавание не уверено, не переводим
     ai: bool = False                   # уточнять перевод ИИ (TranslateGemma), если модель скачана
     ai_show: str = "ai"                # ai — показывать только перевод ИИ; both — сначала быстрый, потом ИИ
-    ai_gpu: str = "auto"               # где работает ИИ: auto / on (видеокарта) / off (процессор)
+    ai_gpu: str = "auto"               # где работает ИИ: auto (там же, где распознавание) / off (процессор)
+    browser_auto: bool = True          # в окне браузера переводить автоматически (выкл. — только клавиша и лупа)
     ai_engine: str = "local"           # где работает ИИ: local — на этом компьютере; cloud — в облаке по интернету
     cloud_provider: str = "yandex"     # yandex / gemini / openai / custom (любой сервис, совместимый с OpenAI)
     cloud_keys: dict = field(default_factory=dict)    # сервис → ключ, зашифрованный средствами Windows (DPAPI)
@@ -110,8 +112,9 @@ class Settings:
         self.display = pick(self.display, DISPLAYS, d.display)
         self.theme = pick(self.theme, THEMES, d.theme)
         self.subs_position = pick(self.subs_position, SUBS_POSITIONS, d.subs_position)
-        self.gpu = pick(self.gpu, GPU_CHOICES, d.gpu)
-        self.ai_gpu = pick(self.ai_gpu, GPU_CHOICES, d.ai_gpu)
+        from screen_translator import gpus
+        self.gpu = gpus.normalize(self.gpu)
+        self.ai_gpu = "off" if self.ai_gpu == "off" else "auto"
         self.ai = bool(self.ai)
         self.ai_show = pick(self.ai_show, ("ai", "both"), d.ai_show)
         self.profile = pick(self.profile, PROFILES, d.profile)
@@ -133,6 +136,7 @@ class Settings:
         if not isinstance(self.profiles, dict):
             self.profiles = {}
         self.ingame = bool(self.ingame)
+        self.browser_auto = bool(self.browser_auto)
         if not isinstance(self.ingame_games, list):
             self.ingame_games = list(d.ingame_games)
         self.ingame_games = [str(x).strip() for x in self.ingame_games if str(x).strip()][:20]
@@ -225,3 +229,9 @@ def save(s: Settings, path: Path | None = None) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(asdict(s.normalized()), ensure_ascii=False, indent=2), "utf-8")
     tmp.replace(path)
+
+
+def ai_device(s: "Settings") -> str:
+    """Где работает ИИ: на процессоре или на той же видеокарте, что выбрана для распознавания."""
+    return "off" if s.ai_gpu == "off" else s.gpu
+
