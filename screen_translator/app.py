@@ -87,7 +87,7 @@ def make_llm(s: config.Settings):
         return None
 
     def build(engine):
-        server = L.LlmServer(L.server_exe(), L.model_path(), gpu=s.ai_gpu, threads=s.cpu_threads)
+        server = L.LlmServer(L.server_exe(), L.model_path(), gpu=config.ai_device(s), threads=s.cpu_threads)
         server.start()
         return L.LlmTranslator(server, engine.translator.glossary, paths.data_dir() / "ai-cache.json")
     return build
@@ -115,7 +115,7 @@ def selftest(image: str, out: str | None, ai: bool = False) -> int:
             print("ИИ-переводчик не найден (llama-server или модель)", file=sys.stderr)
             return 4
         t1 = time.perf_counter()
-        server = L.LlmServer(L.server_exe(), L.model_path(), gpu=s.ai_gpu, threads=s.cpu_threads)
+        server = L.LlmServer(L.server_exe(), L.model_path(), gpu=config.ai_device(s), threads=s.cpu_threads)
         server.start()
         try:
             lt = L.LlmTranslator(server, eng.translator.glossary)

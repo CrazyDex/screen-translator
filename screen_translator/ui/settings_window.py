@@ -213,10 +213,11 @@ class SettingsWindow(QWidget):
         row = QHBoxLayout()
         row.addWidget(QLabel("ИИ работает на:"))
         self.ai_gpu = tip(QComboBox(), "Видеокарта — быстро, но занимает ≈3 ГБ видеопамяти (игре остаётся меньше).\n"
-                                       "Процессор — медленно, зато видеокарта свободна.")
-        self.ai_gpu.addItems(["Выбрать самому (видеокарта, если есть)", "Видеокарте", "Процессоре"])
-        self.ai_gpu.setCurrentIndex(["auto", "on", "off"].index(self.s.ai_gpu))
-        self.ai_gpu.currentIndexChanged.connect(lambda i: self._set("ai_gpu", ["auto", "on", "off"][i]))
+                                       "Процессор — медленно, зато видеокарта свободна.\n"
+                                       "Какая видеокарта — выбирается в «Скорость → Видеокарта».")
+        self.ai_gpu.addItems(["Той же видеокарте, что и распознавание", "Процессоре"])
+        self.ai_gpu.setCurrentIndex(1 if self.s.ai_gpu == "off" else 0)
+        self.ai_gpu.currentIndexChanged.connect(lambda i: self._set("ai_gpu", ["auto", "off"][i]))
         row.addWidget(self.ai_gpu)
         row.addStretch(1)
         gl.addLayout(row)
@@ -772,13 +773,12 @@ class SettingsWindow(QWidget):
 
         g = QGroupBox("Скорость")
         f = QFormLayout(g)
-        self.gpu = tip(QComboBox(), "Видеокарта ускоряет распознавание и перевод в несколько раз.\n"
-                                    "«Автоматически» — использовать, если получится, иначе процессор.")
-        for label, val in (("Автоматически", "auto"), ("Видеокарта", "on"), ("Только процессор", "off")):
-            self.gpu.addItem(label, val)
-        self.gpu.setCurrentIndex(["auto", "on", "off"].index(self.s.gpu))
+        self.gpu = tip(QComboBox(), "На чём считать распознавание и ИИ-перевод. Видеокарта быстрее в несколько раз.\n"
+                                    "«Автоматически» — самая мощная видеокарта компьютера (игровая, если есть).\n"
+                                    "Быстрый перевод ускоряется только на NVIDIA, на других видеокартах он идёт на процессоре.")
+        self._fill_gpu()
         self.gpu.currentIndexChanged.connect(lambda i: self._set("gpu", self.gpu.itemData(i)))
-        f.addRow("Ускорение:", self.gpu)
+        f.addRow("Видеокарта:", self.gpu)
         self.threads = tip(QSpinBox(), "Сколько ядер процессора отдать переводчику.\n"
                                        "«Авто» — половина ядер, чтобы игре хватило остальных.")
         self.threads.setRange(0, os.cpu_count() or 8)
@@ -875,6 +875,23 @@ class SettingsWindow(QWidget):
         if state == "downloading":
             self.cuda_bar.setValue(progress)
 
+    def _fill_gpu(self) -> None:
+        """Список видеокарт этого компьютера: «Автоматически», каждая найденная и «Только процессор»."""
+        from screen_translator import gpus
+        ads = gpus.list_adapters()
+        b = gpus.best(ads)
+        cur = gpus.normalize(self.s.gpu)
+        self.gpu.blockSignals(True)
+        self.gpu.clear()
+        self.gpu.addItem(f"Автоматически ({b.name})" if b else "Автоматически", "auto")
+        for a in ads:
+            self.gpu.addItem(a.label, f"gpu:{a.name}")
+        if cur.startswith("gpu:") and self.gpu.findData(cur) < 0:
+            self.gpu.addItem(f"{cur[4:]} — не найдена, работает процессор", cur)
+        self.gpu.addItem("Только процессор", "off")
+        self.gpu.setCurrentIndex(max(0, self.gpu.findData(cur)))
+        self.gpu.blockSignals(False)
+
     def set_devices_text(self, text: str) -> None:
         self.dev_lbl.setText(text)
 
@@ -921,7 +938,7 @@ class SettingsWindow(QWidget):
         self.theme_combo.setCurrentIndex(["system", "dark", "light"].index(self.s.theme))
         self.autostart.setChecked(self.s.autostart)
         self.upd.setChecked(self.s.check_updates)
-        self.gpu.setCurrentIndex(["auto", "on", "off"].index(self.s.gpu))
+        self._fill_gpu()
         self.threads.setValue(self.s.cpu_threads)
         self.conf.setValue(round(self.s.min_confidence * 100))
         (self.prof_games if self.s.profile == "games" else self.prof_reading).setChecked(True)

@@ -66,12 +66,12 @@ class Settings:
 
     # Перевод и словари
     glossaries: dict[str, bool] = field(default_factory=lambda: {"general": True, "games": True})
-    gpu: str = "auto"                  # видеокарта для распознавания и перевода: auto / on / off
+    gpu: str = "auto"                  # видеокарта: auto (лучшая) / off (процессор) / gpu:<название>
     cpu_threads: int = 0               # 0 — подобрать самому (половина ядер, чтобы игре хватило)
     min_confidence: float = 0.6        # строки, в которых распознавание не уверено, не переводим
     ai: bool = False                   # уточнять перевод ИИ (TranslateGemma), если модель скачана
     ai_show: str = "ai"                # ai — показывать только перевод ИИ; both — сначала быстрый, потом ИИ
-    ai_gpu: str = "auto"               # где работает ИИ: auto / on (видеокарта) / off (процессор)
+    ai_gpu: str = "auto"               # где работает ИИ: auto (там же, где распознавание) / off (процессор)
     ingame: bool = True                # показывать перевод внутри игры (полноэкранный режим) для игр из списка
     ingame_games: list[str] = field(default_factory=lambda: ["BattleBrothers.exe"])
 
@@ -96,8 +96,9 @@ class Settings:
         self.display = pick(self.display, DISPLAYS, d.display)
         self.theme = pick(self.theme, THEMES, d.theme)
         self.subs_position = pick(self.subs_position, SUBS_POSITIONS, d.subs_position)
-        self.gpu = pick(self.gpu, GPU_CHOICES, d.gpu)
-        self.ai_gpu = pick(self.ai_gpu, GPU_CHOICES, d.ai_gpu)
+        from screen_translator import gpus
+        self.gpu = gpus.normalize(self.gpu)
+        self.ai_gpu = "off" if self.ai_gpu == "off" else "auto"
         self.ai = bool(self.ai)
         self.ai_show = pick(self.ai_show, ("ai", "both"), d.ai_show)
         self.profile = pick(self.profile, PROFILES, d.profile)
@@ -196,3 +197,9 @@ def save(s: Settings, path: Path | None = None) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(asdict(s.normalized()), ensure_ascii=False, indent=2), "utf-8")
     tmp.replace(path)
+
+
+def ai_device(s: "Settings") -> str:
+    """Где работает ИИ: на процессоре или на той же видеокарте, что выбрана для распознавания."""
+    return "off" if s.ai_gpu == "off" else s.gpu
+
