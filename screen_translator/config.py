@@ -24,7 +24,7 @@ PROFILE_NAMES = {"games": "Игры", "reading": "Сайты и программ
 PROFILE_KEYS = ("mode", "interval_ms", "display", "ai", "ai_engine", "glossaries", "area", "region",
                 "manual_hide_s", "min_confidence", "ai_gpu")
 AI_ENGINES = ("local", "cloud")
-CLOUD_PROVIDERS = ("yandex", "gemini", "openai", "custom")
+CLOUD_PROVIDERS = ("yandex", "gemini", "openai", "custom", "server")
 PROFILE_PRESETS = {
     # Игры: быстро, сам следит за экраном, игровой словарь включён. ИИ (если включат) — на процессоре:
     # видеопамять нужна игре, вдвоём им её не хватает (тормоза, вылет, сброс драйвера).
@@ -85,6 +85,8 @@ class Settings:
     cloud_provider: str = "yandex"     # yandex / gemini / openai / custom (любой сервис, совместимый с OpenAI)
     cloud_keys: dict = field(default_factory=dict)    # сервис → ключ, зашифрованный средствами Windows (DPAPI)
     cloud_url: str = ""                # адрес API для «другого сервиса»
+    cloud_server_url: str = ""         # адрес своего сервера перевода (server/st_translate), https://адрес:8091
+    cloud_server_pin: str = ""         # SHA-256 сертификата своего сервера: запоминается при первом подключении
     cloud_models: dict = field(default_factory=dict)  # сервис → своя модель вместо стандартной
     cloud_limit_k: int = 1000          # лимит облака в тысячах знаков за месяц (0 — без лимита)
     cloud_privacy_ok: bool = False     # человек прочитал, что текст с экрана уходит в облако, и согласился
@@ -133,6 +135,8 @@ class Settings:
         self.cloud_models = {k: str(v).strip()[:120] for k, v in self.cloud_models.items()
                              if k in CLOUD_PROVIDERS and isinstance(v, str) and v.strip()}
         self.cloud_url = str(self.cloud_url or "").strip()[:300]
+        self.cloud_server_url = str(self.cloud_server_url or "").strip()[:300]
+        self.cloud_server_pin = str(self.cloud_server_pin or "").strip().lower()[:64]
         self.cloud_limit_k = int(min(1_000_000, max(0, _num(self.cloud_limit_k, d.cloud_limit_k))))
         self.cloud_privacy_ok = bool(self.cloud_privacy_ok)
         if not isinstance(self.cloud_exclude, list):

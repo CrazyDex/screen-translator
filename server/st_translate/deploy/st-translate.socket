@@ -1,0 +1,10 @@
+# Слушает systemd. Пока запросов нет, сервис перевода не запущен и не занимает ни ядер, ни памяти.
+[Unit]
+Description=Screen Translator: перевод по запросу (сокет)
+
+[Socket]
+ListenStream=8091
+Accept=no
+
+[Install]
+WantedBy=sockets.target

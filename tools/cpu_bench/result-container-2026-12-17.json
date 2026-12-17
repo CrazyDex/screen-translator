@@ -1,0 +1,284 @@
+{
+ "machine": {
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "logical_cpus": 4,
+  "ram_gb": 16,
+  "isa": [
+   "avx2",
+   "avx512f",
+   "avx512_vnni",
+   "avx_vnni"
+  ],
+  "python": "3.13.18",
+  "os": "Linux-6.18.44-fc-v2771-x86_64-with-glibc2.39"
+ },
+ "date": "2026-12-17 11:39 UTC",
+ "opus_mt": {
+  "model": "opus-mt-tc-big-en-ru",
+  "disk_mb": 235,
+  "threads_1": {
+   "load_s": 0.4,
+   "labels": {
+    "n": 20,
+    "p50_ms": 81,
+    "p95_ms": 115,
+    "mean_ms": 83
+   },
+   "sentences": {
+    "n": 15,
+    "p50_ms": 214,
+    "p95_ms": 319,
+    "mean_ms": 223
+   },
+   "paragraphs": {
+    "n": 5,
+    "p50_ms": 541,
+    "p95_ms": 587,
+    "mean_ms": 517
+   },
+   "batch": {
+    "sentences": 29,
+    "chars": 1888,
+    "s": 2.34,
+    "chars_per_s": 808,
+    "sent_per_s": 12.4
+   },
+   "rss_mb_process": 460,
+   "rss_mb_model": 436
+  },
+  "samples": {
+   "Settings": "Параметры",
+   "New Game": "Новая игра",
+   "Load Game": "Загрузить игру",
+   "Inventory": "Инвентаризация",
+   "Quit to Desktop": "Выход на рабочий стол",
+   "Graphics Quality": "Качество графики",
+   "Apply Changes": "Применить изменения",
+   "Sound Volume": "громкость звука",
+   "Skill Tree": "Дерево навыков",
+   "Repair All": "Ремонт Все",
+   "Hire Mercenary": "Найм наемников",
+   "Sell Item": "Продать товар",
+   "Daily Reward": "Ежедневное вознаграждение",
+   "Show Subtitles": "Показать субтитры",
+   "Back": "Назад",
+   "Continue": "Продолжить",
+   "Main Menu": "Главное меню",
+   "Two-handed Axe": "Двуручный топор",
+   "Fatigue Recovery": "Восстановление усталости",
+   "Level Up!": "Уровень выше!",
+   "The caravan will leave the northern gate at dawn.": "Караван покинет северные ворота на рассвете.",
+   "Your shield is broken and must be repaired before the next battle.": "Ваш щит сломан и должен быть восстановлен перед следующим сражением.",
+   "Press any key to continue.": "Нажмите любую клавишу, чтобы продолжить.",
+   "The old miller says wolves have been seen near the river crossing.": "Старый мельник говорит, что волки были замечены возле переправы через реку.",
+   "You do not have enough gold to buy this item.": "У вас нет достаточно золота, чтобы купить этот предмет.",
+   "Click the map to choose where your company travels next.": "Нажмите на карту, чтобы выбрать, куда ваша компания путешествует дальше.",
+   "This sword deals extra damage against armored enemies.": "Этот меч наносит дополнительный урон бронированным врагам.",
+   "The download will resume automatically when the connection is restored.": "Загрузка возобновится автоматически после восстановления соединения.",
+   "Are you sure you want to delete this save file?": "Вы уверены, что хотите удалить этот файл сохранения?",
+   "A storm is gathering over the hills, and the road ahead is muddy.": "Над холмами сгущается буря, и дорога впереди мутная.",
+   "Your changes have been saved successfully.": "Ваши изменения были успешно сохранены.",
+   "The merchant offers a discount if you return before sunset.": "Торговец предлагает скидку, если вы вернетесь до захода солнца.",
+   "Enemy archers have taken the high ground.": "Вражеские лучники заняли высоту.",
+   "Select at least two party members to start the quest.": "Выберите по крайней мере двух участников, чтобы начать квест.",
+   "The bridge collapsed behind them, so there was no way back.": "За ними рухнул мост, так что пути назад не было.",
+   "The village of Brightwater has asked for protection. Bandits have burned two farms this week, and the elder fears they will strike again before the harvest. Travel to the village, find the bandit camp in the forest to the east, and drive them out.": "Деревня Брайтвотер попросила защиты. Бандиты сожгли две фермы на этой неделе, и старейшина опасается, что они снова ударят перед сбором урожая. Поезжайте в деревню, найдите лагерь бандитов в лесу на восток и прогоните их.",
+   "Welcome to the settings menu. Here you can change the screen resolution, adjust the brightness, and choose how subtitles are displayed. Some changes require a restart of the game to take effect.": "Добро пожаловать в меню настроек Здесь вы можете изменить разрешение экрана, настроить яркость и выбрать способ отображения субтитров. Некоторые изменения требуют перезапуска игры для вступления в силу.",
+   "Fictional Mountain is a small range of hills in an imaginary country. Its highest peak rises about two thousand meters above sea level. In summer, shepherds bring their flocks to the upper meadows, and in winter the passes are closed by deep snow.": "Вымышленная гора — это небольшая гряда холмов в воображаемой стране. Его самая высокая вершина возвышается примерно на две тысячи метров над уровнем моря. Летом пастухи приносят свои стада на верхние луга, а зимой перевалы закрываются глубоким снегом.",
+   "Our new update adds three regions, a crafting system, and more than forty new items. We also fixed a bug that caused the inventory to close unexpectedly. Thank you for your patience and for reporting the problems you found.": "Наше новое обновление добавляет три региона, крафт-систему и более сорока новых предметов. Мы также исправили ошибку, которая привела к неожиданному закрытию инвентаря. Спасибо за ваше терпение и за сообщение о проблемах, которые вы обнаружили.",
+   "The captain looked at the empty harbor and sighed. The ships that should have arrived a week ago were nowhere to be seen, and the supplies in the fortress would last only a few more days.": "Капитан посмотрел на пустую гавань и вздохнул. Кораблей, которые должны были прибыть неделю назад, нигде не было видно, и запасы в крепости прослужат всего несколько дней."
+  },
+  "threads_2": {
+   "load_s": 0.31,
+   "labels": {
+    "n": 20,
+    "p50_ms": 45,
+    "p95_ms": 59,
+    "mean_ms": 45
+   },
+   "sentences": {
+    "n": 15,
+    "p50_ms": 106,
+    "p95_ms": 165,
+    "mean_ms": 117
+   },
+   "paragraphs": {
+    "n": 5,
+    "p50_ms": 254,
+    "p95_ms": 310,
+    "mean_ms": 254
+   },
+   "batch": {
+    "sentences": 29,
+    "chars": 1888,
+    "s": 1.23,
+    "chars_per_s": 1540,
+    "sent_per_s": 23.7
+   },
+   "rss_mb_process": 460,
+   "rss_mb_model": 436
+  },
+  "threads_4": {
+   "load_s": 0.3,
+   "labels": {
+    "n": 20,
+    "p50_ms": 82,
+    "p95_ms": 118,
+    "mean_ms": 85
+   },
+   "sentences": {
+    "n": 15,
+    "p50_ms": 221,
+    "p95_ms": 300,
+    "mean_ms": 220
+   },
+   "paragraphs": {
+    "n": 5,
+    "p50_ms": 502,
+    "p95_ms": 553,
+    "mean_ms": 465
+   },
+   "batch": {
+    "sentences": 29,
+    "chars": 1888,
+    "s": 1.04,
+    "chars_per_s": 1823,
+    "sent_per_s": 28.0
+   },
+   "rss_mb_process": 457,
+   "rss_mb_model": 433
+  },
+  "concurrency": {
+   "clients_1": {
+    "n": 30,
+    "p50_ms": 214,
+    "p95_ms": 302,
+    "mean_ms": 219,
+    "req_per_s": 4.6,
+    "chars_per_s": 243,
+    "rss_mb_process": 303,
+    "rss_mb_model": 279
+   },
+   "clients_2": {
+    "n": 30,
+    "p50_ms": 89,
+    "p95_ms": 125,
+    "mean_ms": 92,
+    "req_per_s": 21.6,
+    "chars_per_s": 1149,
+    "rss_mb_process": 313,
+    "rss_mb_model": 289
+   },
+   "clients_4": {
+    "n": 30,
+    "p50_ms": 148,
+    "p95_ms": 218,
+    "mean_ms": 155,
+    "req_per_s": 24.2,
+    "chars_per_s": 1291,
+    "rss_mb_process": 328,
+    "rss_mb_model": 304
+   }
+  }
+ },
+ "translategemma": {
+  "model": "tg.gguf",
+  "disk_mb": 2375,
+  "threads_2": {
+   "load_s": 3.0,
+   "labels": {
+    "n": 6,
+    "p50_ms": 3109,
+    "p95_ms": 3257,
+    "mean_ms": 3060
+   },
+   "sentences": {
+    "n": 6,
+    "p50_ms": 4701,
+    "p95_ms": 5619,
+    "mean_ms": 4707
+   },
+   "paragraphs": {
+    "n": 5,
+    "p50_ms": 15562,
+    "p95_ms": 17872,
+    "mean_ms": 14882
+   },
+   "prompt_tok_per_s": 47.0,
+   "gen_tok_per_s": 4.9,
+   "rss_mb": 5280
+  },
+  "threads_4": {
+   "load_s": 1.8,
+   "labels": {
+    "n": 6,
+    "p50_ms": 1739,
+    "p95_ms": 1899,
+    "mean_ms": 1778
+   },
+   "sentences": {
+    "n": 6,
+    "p50_ms": 2833,
+    "p95_ms": 3444,
+    "mean_ms": 2875
+   },
+   "paragraphs": {
+    "n": 5,
+    "p50_ms": 8551,
+    "p95_ms": 9689,
+    "mean_ms": 8078
+   },
+   "prompt_tok_per_s": 85.1,
+   "gen_tok_per_s": 8.2,
+   "rss_mb": 5280
+  },
+  "concurrency": {
+   "clients_1": {
+    "n": 8,
+    "p50_ms": 2744,
+    "p95_ms": 3113,
+    "mean_ms": 2680,
+    "req_per_s": 0.37,
+    "chars_per_s": 20,
+    "rss_mb": 5125
+   },
+   "clients_2": {
+    "n": 8,
+    "p50_ms": 4193,
+    "p95_ms": 5643,
+    "mean_ms": 4408,
+    "req_per_s": 0.43,
+    "chars_per_s": 23,
+    "rss_mb": 5387
+   },
+   "clients_4": {
+    "n": 8,
+    "p50_ms": 7633,
+    "p95_ms": 11335,
+    "mean_ms": 7976,
+    "req_per_s": 0.44,
+    "chars_per_s": 24,
+    "rss_mb": 5854
+   }
+  },
+  "samples": {
+   "Settings": "Настройки",
+   "New Game": "Новая игра",
+   "Load Game": "Загрузить игру",
+   "Inventory": "Складской учет",
+   "Quit to Desktop": "Вернуться на рабочий стол",
+   "Graphics Quality": "Качество графики",
+   "The caravan will leave the northern gate at dawn.": "Группа отправится из северной ворот на рассвете.",
+   "Your shield is broken and must be repaired before the next battle.": "Ваш щит поврежден и требует ремонта до следующей битвы.",
+   "Press any key to continue.": "Нажмите любую клавишу для продолжения",
+   "The old miller says wolves have been seen near the river crossing.": "Старый мельник говорит, что видели волков неподалеку от моста через реку.",
+   "You do not have enough gold to buy this item.": "У вас недостаточно золота, чтобы приобрести этот предмет.",
+   "Click the map to choose where your company travels next.": "Нажмите на карту, чтобы выбрать место следующей поездки вашей компании.",
+   "The village of Brightwater has asked for protection. Bandits have burned two farms this week, and the elder fears they will strike again before the harvest. Travel to the village, find the bandit camp in the forest to the east, and drive them out.": "Деревня Брайтвутер обратилась за помощью. На этой неделе бандиты сожгли две фермы, и старейшина опасается, что они снова нападут до сбора урожая. Доставьтесь в деревню, найдите лагерь бандитов в лесу на востоке и выгоните их.",
+   "Welcome to the settings menu. Here you can change the screen resolution, adjust the brightness, and choose how subtitles are displayed. Some changes require a restart of the game to take effect.": "Добро пожаловать в меню настроек. Здесь вы можете изменить разрешение экрана, отрегулировать яркость и выбрать способ отображения субтитров. Некоторые изменения требуют перезапуска игры для их применения.",
+   "Fictional Mountain is a small range of hills in an imaginary country. Its highest peak rises about two thousand meters above sea level. In summer, shepherds bring their flocks to the upper meadows, and in winter the passes are closed by deep snow.": "Вымышленная гора – это небольшая горная цепь в вымышленной стране. Её самая высокая вершина возвышается примерно на две тысячи метров над уровнем моря. Летом пастухи приводят свои стада на верхние луга, а зимой переходы закрываются глубоким снегом.",
+   "Our new update adds three regions, a crafting system, and more than forty new items. We also fixed a bug that caused the inventory to close unexpectedly. Thank you for your patience and for reporting the problems you found.": "Наша новая версия включает в себя три новых региона, систему крафта и более сорок новых предметов. Мы также исправили ошибку, из-за которой инвентарь закрывался неожиданно. Благодарим вас за терпение и за сообщения о проблемах, которые вы обнаружили.",
+   "The captain looked at the empty harbor and sighed. The ships that should have arrived a week ago were nowhere to be seen, and the supplies in the fortress would last only a few more days.": "Капитан посмотрел на пустой порт и вздохнул. Корабли, которые должны были прибыть неделю назад, нигде не было видно, а продовольственные запасы в форте могли продержаться лишь несколько дней."
+  }
+ }
+}

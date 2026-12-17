@@ -10,6 +10,8 @@
 
 Сервисы:
 - Яндекс Переводчик (Yandex Cloud, ключ API сервисного аккаунта) — работает из России, оплата картой РФ;
+- Свой сервер (server/st_translate): тот же Opus-MT или TranslateGemma, только на процессоре сервера;
+  сервер запускается по первому запросу и сам выгружается после простоя.
 - Gemini (Google), OpenAI и любой сервис, совместимый с OpenAI (OpenRouter, российские посредники,
   свой сервер подписки) — один и тот же протокол /chat/completions: весь экран уходит одним запросом,
   ИИ видит фразы вместе и переводит их в общем контексте, со словарём терминов.
@@ -74,6 +76,12 @@ PROVIDERS: dict[str, Provider] = {p.id: p for p in (
              key_help="Любой сервис с API как у OpenAI: OpenRouter, российские посредники (оплата в рублях),\n"
                       "свой сервер. Укажите адрес API (обычно оканчивается на /v1), модель и ключ.",
              key_url="https://openrouter.ai/keys"),
+    # Свой сервер перевода (server/st_translate) на сервере Дениса: Opus-MT и TranslateGemma на процессоре.
+    # Модель: ai — TranslateGemma (качественнее, 1–5 с на абзац), fast — Opus-MT (быстро).
+    Provider("server", "Свой сервер (HOSTKEY)", "st", url="", model="ai",
+             key_help="Свой сервер перевода. Адрес вида https://адрес-сервера:8091, ключ — токен из\n"
+                      "/etc/st-translate.env на сервере. Сертификат сервера запоминается при первом подключении.",
+             key_url="https://github.com/CrazyDex/screen-translator/tree/main/server"),
 )}
 DEFAULT_PROVIDER = "yandex"
 # Программы, текст из которых никогда не уходит в облако: менеджеры паролей и мессенджеры.
@@ -257,13 +265,18 @@ def _parse_json_obj(text: str) -> dict:
 class Client:
     """Один запрос к сервису: список фраз → список переводов (тот же порядок, None — нет перевода)."""
 
-    def __init__(self, provider: str, key: str, url: str = "", model: str = "", timeout: float = 12.0):
+    def __init__(self, provider: str, key: str, url: str = "", model: str = "", timeout: float = 12.0,
+                 pin: str = "", on_pin: Callable[[str], None] | None = None):
         self.p = PROVIDERS.get(provider) or PROVIDERS[DEFAULT_PROVIDER]
         self.key = (key or "").strip()
         self.url = (url or self.p.url).strip().rstrip("/")
         self.model = (model or self.p.model).strip()
         self.timeout = timeout
         self._json_mode = True
+        # Свой сервер: самоподписанный сертификат. Запоминаем его отпечаток при первом подключении
+        # (как ssh) и дальше разговариваем только с ним.
+        self.pin = (pin or "").strip().lower()
+        self.on_pin = on_pin
 
     @property
     def title(self) -> str:
@@ -279,6 +292,11 @@ class Client:
             return "не указан адрес сервиса"
         if self.p.kind == "chat" and not self.model:
             return "не указана модель"
+        if self.p.kind == "st":
+            if not self.url.startswith("https://"):
+                return "не указан адрес сервера (https://…)"
+            if self.model not in ("ai", "fast"):
+                return "модель — ai или fast"
         return None
 
     def translate(self, texts: list[str], hints: list[tuple[str, str]] = ()) -> list[str | None]:
@@ -287,7 +305,63 @@ class Client:
             raise CloudError("auth", miss)
         if self.p.kind == "yandex":
             return self._yandex(texts, hints)
+        if self.p.kind == "st":
+            return self._st(texts)
         return self._chat(texts, hints)
+
+    def _st(self, texts) -> list[str | None]:
+        """Свой сервер: POST /v1/translate по HTTPS с проверкой отпечатка сертификата."""
+        import http.client
+        import ssl
+        from urllib.parse import urlsplit
+        u = urlsplit(self.url)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE   # вместо цепочки сертификатов — сверка отпечатка ниже
+        # ИИ на процессоре сервера — 1–5 с на абзац, плюс запуск модели после простоя.
+        timeout = self.timeout if self.model == "fast" else min(120.0, self.timeout + 4 * len(texts))
+        conn = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=timeout, context=ctx)
+        try:
+            try:
+                conn.connect()
+            except (OSError, ssl.SSLError) as e:
+                raise CloudError("net", f"нет связи с сервером ({e})") from None
+            fp = hashlib.sha256(conn.sock.getpeercert(binary_form=True)).hexdigest()
+            if self.pin and fp != self.pin:
+                raise CloudError("auth", "сертификат сервера изменился — если сервер переустанавливали, "
+                                         "очистите адрес и введите его снова")
+            body = json.dumps({"texts": list(texts), "engine": self.model}, ensure_ascii=False).encode("utf-8")
+            try:
+                conn.request("POST", (u.path.rstrip("/") or "") + "/v1/translate", body=body,
+                             headers={"Content-Type": "application/json", "User-Agent": "ScreenTranslator",
+                                      "Authorization": f"Bearer {self.key}"})
+                r = conn.getresponse()
+                raw = r.read().decode("utf-8", "replace")
+            except (OSError, http.client.HTTPException) as e:
+                raise CloudError("net", f"сервер не ответил ({e})") from None
+            if r.status != 200:
+                if r.status == 503:
+                    try:
+                        why = json.loads(raw).get("error") or ""
+                    except (ValueError, AttributeError):
+                        why = ""
+                    raise CloudError("net", f"сервер не смог перевести: {why}" if why
+                                     else "на сервере не готова модель или он занят")
+                raise _http_error(r.status, raw[:600])
+            if not self.pin:
+                self.pin = fp
+                if self.on_pin:
+                    self.on_pin(fp)
+            try:
+                tr = json.loads(raw).get("translations")
+            except (ValueError, AttributeError):
+                raise CloudError("bad", "сервер ответил не JSON") from None
+            if not isinstance(tr, list):
+                raise CloudError("bad", "в ответе сервера нет перевода")
+            tr = [x if isinstance(x, str) else None for x in tr]
+            return tr + [None] * (len(texts) - len(tr))
+        finally:
+            conn.close()
 
     def _yandex(self, texts, hints) -> list[str | None]:
         out: list[str | None] = []
@@ -549,9 +623,10 @@ class CloudTranslator:
         self._fails, self._pause_until, self._down_told = 0, 0.0, False
 
 
-def check_key(provider: str, key: str, url: str = "", model: str = "") -> tuple[bool, str]:
+def check_key(provider: str, key: str, url: str = "", model: str = "", pin: str = "",
+              on_pin: Callable[[str], None] | None = None) -> tuple[bool, str]:
     """Пробный перевод одной фразы для кнопки «Проверить»: (получилось, что сказать человеку)."""
-    c = Client(provider, key, url, model, timeout=15)
+    c = Client(provider, key, url, model, timeout=15, pin=pin, on_pin=on_pin)
     miss = c.check_config()
     if miss:
         return False, f"Не получится: {miss}."
@@ -562,12 +637,18 @@ def check_key(provider: str, key: str, url: str = "", model: str = "") -> tuple[
         tips = {"auth": "Проверьте, что ключ скопирован целиком и относится к этому сервису.",
                 "geo": "Включите VPN или выберите Яндекс Переводчик.",
                 "quota": "Пополните счёт сервиса или подождите.",
-                "net": "Проверьте интернет (и VPN, если сервис зарубежный)."}
+                "net": "Проверьте интернет (и VPN, если сервис зарубежный)." if provider != "server"
+                       else "Проверьте адрес и что порт сервера открыт."}
         return False, f"Не получилось: {e}. {tips.get(e.kind, '')}".strip()
     ms = round((time.perf_counter() - t0) * 1000)
     if not out or not all(isinstance(x, str) and x.strip() for x in out):
         return False, "Сервис ответил, но без перевода. Проверьте модель."
     return True, f"Ключ работает: «{out[0]}», «{out[1]}» ({ms} мс)."
+
+
+def provider_url(s, provider: str) -> str:
+    """Адрес сервиса из настроек: у «другого сервиса» и своего сервера он свой, у остальных — встроенный."""
+    return {"custom": s.cloud_url, "server": s.cloud_server_url}.get(provider, "")
 
 
 def foreground_exe() -> str:

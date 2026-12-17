@@ -67,7 +67,8 @@ class CloudBox(QWidget):
         self.provider = _tip(QComboBox(),
                              "Яндекс Переводчик — работает из России без VPN, оплата российской картой.\n"
                              "Gemini и OpenAI — ИИ: дешевле и лучше понимают игры и интерфейсы, но из России нужен VPN.\n"
-                             "«Другой сервис» — любой сервис с API как у OpenAI (OpenRouter, российские посредники).")
+                             "«Другой сервис» — любой сервис с API как у OpenAI (OpenRouter, российские посредники).\n"
+                             "«Свой сервер» — сервер перевода на HOSTKEY: TranslateGemma или Opus-MT на его процессоре.")
         self._ids = list(C.PROVIDERS)
         self.provider.addItems([C.PROVIDERS[i].title for i in self._ids])
         self.provider.setCurrentIndex(self._ids.index(self.s.cloud_provider))
@@ -167,9 +168,12 @@ class CloudBox(QWidget):
         p = self.C.PROVIDERS[pid]
         self.help_lbl.setText(p.key_help)
         self.key.setText(self.C.unprotect(self.s.cloud_keys.get(pid, "")))
-        self.url_row.setVisible(pid == "custom")
-        self.model_row.setVisible(p.kind == "chat")
-        self.model.setPlaceholderText(p.model or "название модели, например deepseek/deepseek-chat")
+        self.url_row.setVisible(pid in ("custom", "server"))
+        self.url.setText(self.C.provider_url(self.s, pid))
+        self.url.setPlaceholderText("https://адрес-сервера:8091" if pid == "server" else "https://…/v1")
+        self.model_row.setVisible(p.kind in ("chat", "st"))
+        self.model.setPlaceholderText("ai — ИИ TranslateGemma; fast — быстрый Opus-MT" if pid == "server"
+                                      else p.model or "название модели, например deepseek/deepseek-chat")
         self.model.setText(self.s.cloud_models.get(pid, ""))
         self.check_lbl.setText("")
         self.update_usage()
@@ -214,8 +218,14 @@ class CloudBox(QWidget):
         self.win.changed("cloud_keys")
 
     def _save_url(self) -> None:
-        if self.url.text().strip() != self.s.cloud_url:
-            self.s.cloud_url = self.url.text().strip()
+        pid, new = self.s.cloud_provider, self.url.text().strip()
+        if pid == "server":
+            if new != self.s.cloud_server_url:
+                self.s.cloud_server_url = new
+                self.s.cloud_server_pin = ""   # другой сервер — другой сертификат, запомним заново
+                self.win.changed("cloud_server_url", "cloud_server_pin")
+        elif pid == "custom" and new != self.s.cloud_url:
+            self.s.cloud_url = new
             self.win.changed("cloud_url")
 
     def _save_model(self) -> None:
@@ -242,20 +252,27 @@ class CloudBox(QWidget):
         self._save_url()
         self._save_model()
         pid = self.s.cloud_provider
-        args = (pid, self.key.text().strip(), self.s.cloud_url if pid == "custom" else "",
-                self.s.cloud_models.get(pid, ""))
+        args = (pid, self.key.text().strip(), self.C.provider_url(self.s, pid), self.s.cloud_models.get(pid, ""),
+                self.s.cloud_server_pin if pid == "server" else "")
         self.check_btn.setEnabled(False)
         self.check_lbl.setText("Проверяю…")
 
         def job():
             try:
-                ok, text = self.C.check_key(*args)
+                ok, text = self.C.check_key(*args, on_pin=self._remember_pin if args[0] == "server" else None)
             except Exception as e:  # noqa: BLE001
                 ok, text = False, f"Не получилось: {e}"
             self._bridge.checked.emit(ok, text)
         threading.Thread(target=job, name="cloud-check", daemon=True).start()
 
+    def _remember_pin(self, fp: str) -> None:
+        self.s.cloud_server_pin = fp   # сохранится вместе с остальными настройками
+        self._pin_changed = True
+
     def _on_checked(self, ok: bool, text: str) -> None:
+        if getattr(self, "_pin_changed", False):
+            self._pin_changed = False
+            self.win.changed("cloud_server_pin")
         self.check_btn.setEnabled(True)
         self.check_lbl.setText(("✓ " if ok else "✗ ") + text)
         self.check_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -270,7 +287,6 @@ class CloudBox(QWidget):
         self.limit.setValue(self.s.cloud_limit_k)
         for w in (self.engine, self.provider, self.limit):
             w.blockSignals(False)
-        self.url.setText(self.s.cloud_url)
         self.exclude.setText(", ".join(self.s.cloud_exclude))
         self._load_provider()
         self.refresh()

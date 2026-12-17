@@ -1,0 +1,37 @@
+# Запускается по первому запросу на st-translate.socket и сам завершается после простоя (ST_IDLE).
+[Unit]
+Description=Screen Translator: перевод EN-RU на процессоре (Opus-MT + TranslateGemma)
+Requires=st-translate.socket
+After=st-translate.socket
+
+[Service]
+Type=simple
+User=st-translate
+Group=st-translate
+EnvironmentFile=/etc/st-translate.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/st-translate/venv/bin/python /opt/st-translate/repo/server/st_translate/service.py
+# Выход по простою — это нормальная остановка, не перезапускать: разбудит следующий запрос.
+Restart=on-failure
+RestartSec=5
+
+# Не больше 6 потоков из 16 (CPUQuota), приоритет выше больших моделей (у них вес по умолчанию 100).
+CPUQuota=600%
+CPUWeight=1000
+Nice=-5
+IOWeight=500
+MemoryMax=10G
+
+# Изоляция: только чтение системы, без доступа к домашним папкам и чужим данным.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadOnlyPaths=/srv/models /opt/llama.cpp /opt/st-translate
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,33 @@
+{
+  "_note": "Только вымышленные строки, написанные для замера. Никаких реальных экранов, OCR, истории или данных людей.",
+  "labels": [
+    "Settings", "New Game", "Load Game", "Inventory", "Quit to Desktop", "Graphics Quality",
+    "Apply Changes", "Sound Volume", "Skill Tree", "Repair All", "Hire Mercenary", "Sell Item",
+    "Daily Reward", "Show Subtitles", "Back", "Continue", "Main Menu", "Two-handed Axe",
+    "Fatigue Recovery", "Level Up!"
+  ],
+  "sentences": [
+    "The caravan will leave the northern gate at dawn.",
+    "Your shield is broken and must be repaired before the next battle.",
+    "Press any key to continue.",
+    "The old miller says wolves have been seen near the river crossing.",
+    "You do not have enough gold to buy this item.",
+    "Click the map to choose where your company travels next.",
+    "This sword deals extra damage against armored enemies.",
+    "The download will resume automatically when the connection is restored.",
+    "Are you sure you want to delete this save file?",
+    "A storm is gathering over the hills, and the road ahead is muddy.",
+    "Your changes have been saved successfully.",
+    "The merchant offers a discount if you return before sunset.",
+    "Enemy archers have taken the high ground.",
+    "Select at least two party members to start the quest.",
+    "The bridge collapsed behind them, so there was no way back."
+  ],
+  "paragraphs": [
+    "The village of Brightwater has asked for protection. Bandits have burned two farms this week, and the elder fears they will strike again before the harvest. Travel to the village, find the bandit camp in the forest to the east, and drive them out.",
+    "Welcome to the settings menu. Here you can change the screen resolution, adjust the brightness, and choose how subtitles are displayed. Some changes require a restart of the game to take effect.",
+    "Fictional Mountain is a small range of hills in an imaginary country. Its highest peak rises about two thousand meters above sea level. In summer, shepherds bring their flocks to the upper meadows, and in winter the passes are closed by deep snow.",
+    "Our new update adds three regions, a crafting system, and more than forty new items. We also fixed a bug that caused the inventory to close unexpectedly. Thank you for your patience and for reporting the problems you found.",
+    "The captain looked at the empty harbor and sighed. The ships that should have arrived a week ago were nowhere to be seen, and the supplies in the fortress would last only a few more days."
+  ]
+}

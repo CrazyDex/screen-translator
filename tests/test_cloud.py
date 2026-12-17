@@ -322,8 +322,72 @@ def test_settings_window_cloud_box(monkeypatch):
     assert {"cloud_keys"} in ctl.applied
     w.cloud.provider.setCurrentIndex(list(C.PROVIDERS).index("custom"))
     assert s.cloud_provider == "custom" and w.cloud.key.text() == "" and w.cloud.url_row.isVisibleTo(w)
+    w.cloud.url.setText("https://openrouter.ai/api/v1")
+    w.cloud.url.editingFinished.emit()
+    assert s.cloud_url == "https://openrouter.ai/api/v1"
+    # свой сервер: свой адрес (не тот, что у «другого сервиса»), модель ai/fast, смена адреса сбрасывает отпечаток
+    w.cloud.provider.setCurrentIndex(list(C.PROVIDERS).index("server"))
+    assert w.cloud.url_row.isVisibleTo(w) and w.cloud.model_row.isVisibleTo(w) and w.cloud.url.text() == ""
+    s.cloud_server_pin = "ab" * 32
+    w.cloud.url.setText("https://10.0.0.1:8091")
+    w.cloud.url.editingFinished.emit()
+    assert s.cloud_server_url == "https://10.0.0.1:8091" and s.cloud_server_pin == ""
+    assert s.cloud_url == "https://openrouter.ai/api/v1"
+    w.cloud.provider.setCurrentIndex(list(C.PROVIDERS).index("custom"))
+    assert w.cloud.url.text() == "https://openrouter.ai/api/v1"
     w.cloud.provider.setCurrentIndex(0)
     assert w.cloud.key.text() == "AQVN-secret"
     ctl.settings = config.Settings()
     w.reload_from_settings()
     assert w.cloud.engine.currentIndex() == 0 and not w.cloud.group.isVisibleTo(w)
+
+
+def test_own_server_translates_and_pins_certificate(monkeypatch, tmp_path):
+    """«Свой сервер»: настоящий server/st_translate по HTTPS (модели подменены), отпечаток запоминается."""
+    import subprocess
+    import threading
+    import time as _t
+
+    from server.st_translate import service
+
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                    "-days", "1", "-subj", "/CN=st", "-keyout", str(key), "-out", str(cert)],
+                   check=True, capture_output=True)
+    for k, v in {"ST_TOKEN": "tok", "ST_LISTEN": "127.0.0.1:0", "ST_IDLE": "30",
+                 "ST_TLS_CERT": str(cert), "ST_TLS_KEY": str(key)}.items():
+        monkeypatch.setenv(k, v)
+
+    class Fast:
+        def translate(self, texts):
+            return [f"быстро:{t}" for t in texts]
+
+    monkeypatch.setattr(service.Engines, "get_fast", lambda self: Fast())
+    ports = []
+    real = service.listening_socket
+
+    def grab(cfg):
+        sock = real(cfg)
+        ports.append(sock.getsockname()[1])
+        return sock
+
+    monkeypatch.setattr(service, "listening_socket", grab)
+    threading.Thread(target=service.serve, daemon=True).start()
+    while not ports:
+        _t.sleep(0.05)
+    url = f"https://127.0.0.1:{ports[0]}"
+
+    pins = []
+    c = C.Client("server", "tok", url, "fast", on_pin=pins.append)
+    assert c.check_config() is None
+    assert c.translate(["Save game"]) == ["быстро:Save game"]
+    assert len(pins) == 1 and len(pins[0]) == 64
+    # тот же сертификат — работает; чужой отпечаток — отказ
+    assert C.Client("server", "tok", url, "fast", pin=pins[0]).translate(["a"]) == ["быстро:a"]
+    with pytest.raises(C.CloudError) as e:
+        C.Client("server", "tok", url, "fast", pin="0" * 64).translate(["a"])
+    assert e.value.kind == "auth"
+    with pytest.raises(C.CloudError) as e:
+        C.Client("server", "bad", url, "fast").translate(["a"])
+    assert e.value.kind == "auth"
+    assert C.Client("server", "tok", "http://x", "ai").check_config()

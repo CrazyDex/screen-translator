@@ -113,10 +113,23 @@ def make_cloud(s: config.Settings):
     from screen_translator.core import cloud as C
 
     provider = s.cloud_provider
-    client = C.Client(provider, C.unprotect(s.cloud_keys.get(provider, "")),
-                      url=s.cloud_url if provider == "custom" else "", model=s.cloud_models.get(provider, ""))
+
+    def remember_pin(fp: str) -> None:  # свой сервер: отпечаток сертификата при первом подключении
+        s.cloud_server_pin = fp
+        try:
+            config.save(s)
+        except OSError as e:
+            log.warning("Отпечаток сертификата сервера не сохранился: %s", e)
+
+    client = C.Client(provider, C.unprotect(s.cloud_keys.get(provider, "")), url=C.provider_url(s, provider),
+                      model=s.cloud_models.get(provider, ""),
+                      timeout=15 if provider == "server" else 12,
+                      pin=s.cloud_server_pin if provider == "server" else "",
+                      on_pin=remember_pin if provider == "server" else None)
     usage = C.Usage(paths.data_dir() / "cloud-usage.json")
-    limit, blocked = s.cloud_limit_k * 1000, C.make_blocked(s.cloud_exclude)
+    # Свой сервер ничего не стоит за знак — месячный лимит к нему не применяем.
+    limit = 0 if provider == "server" else s.cloud_limit_k * 1000
+    blocked = C.make_blocked(s.cloud_exclude)
 
     def build(engine, gpu: str | None = None):  # gpu — для вида как у ИИ на компьютере, облаку не нужен
         miss = client.check_config()
@@ -128,7 +141,7 @@ def make_cloud(s: config.Settings):
 
 
 CLOUD_KEYS = {"ai_engine", "cloud_provider", "cloud_keys", "cloud_url", "cloud_models", "cloud_limit_k",
-              "cloud_exclude"}
+              "cloud_exclude", "cloud_server_url"}
 
 
 def selftest(image: str, out: str | None, ai: bool = False) -> int:
