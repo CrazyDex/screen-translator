@@ -86,10 +86,23 @@ def make_llm(s: config.Settings):
     if not s.ai or not L.available():
         return None
 
-    def build(engine):
-        server = L.LlmServer(L.server_exe(), L.model_path(), gpu=config.ai_device(s), threads=s.cpu_threads)
-        server.start()
-        return L.LlmTranslator(server, engine.translator.glossary, paths.data_dir() / "ai-cache.json")
+    def build(engine, gpu: str | None = None):
+        server = L.LlmServer(L.server_exe(), L.model_path(), gpu=config.ai_device(s) if gpu is None else gpu,
+                             threads=s.cpu_threads)
+        note = ""
+        try:
+            server.start()
+        except L.LlmError:
+            if server.device != "gpu":
+                raise
+            # На видеокарте не поднялся (не хватило памяти, драйвер сбросил карту) — тот же ИИ на процессоре.
+            log.warning("ИИ не запустился на видеокарте %s — запускаю на процессоре", server.device_name)
+            note = f"ИИ не запустился на видеокарте {server.device_name} и работает на процессоре."
+            server = L.LlmServer(L.server_exe(), L.model_path(), gpu="off", threads=s.cpu_threads)
+            server.start()
+        lt = L.LlmTranslator(server, engine.translator.glossary, paths.data_dir() / "ai-cache.json")
+        lt.note = note
+        return lt
     return build
 
 

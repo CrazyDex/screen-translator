@@ -172,10 +172,56 @@ class Worker(threading.Thread):
             return
         self.engine.llm = llm
         where = "видеокарта" if llm.server.device == "gpu" else "процессор"
-        self.on_status("ready", f"ИИ-переводчик готов ({where}: {llm.server.device_name})")
+        note = getattr(llm, "note", "")
+        if note:
+            self.on_status("warning", note)
+        else:
+            self.on_status("ready", f"ИИ-переводчик готов ({where}: {llm.server.device_name})")
+        if llm.server.device == "gpu" and getattr(llm.server, "card", None) is not None:
+            threading.Thread(target=self._vram_watch, args=(llm,), name="vram-watch", daemon=True).start()
         self._q.put(("reset", None))
         if self.auto:
             self._q.put(("now", None))
+
+    VRAM_RESERVE_MB = 300  # свободной видеопамяти меньше — игре тесно, ИИ уходит на процессор
+
+    def _vram_watch(self, llm) -> None:
+        """ИИ на видеокарте, а игра забирает видеопамять: пока не стало тормозов и сброса драйвера,
+        переносим ИИ на процессор и говорим об этом."""
+        from screen_translator import gpus
+        card = llm.server.card
+        low = 0
+        while self._running and getattr(self.engine, "llm", None) is llm:
+            time.sleep(5)
+            try:
+                used = gpus.vram_used_mb(card)
+            except Exception:  # noqa: BLE001
+                used = None
+            if used is None:
+                continue
+            free = card.vram_mb - used
+            low = low + 1 if free < self.VRAM_RESERVE_MB else 0
+            if low < 2:
+                continue
+            log.warning("видеопамяти осталось %d МБ из %d — переношу ИИ на процессор", free, card.vram_mb)
+            self.on_status("warning", f"Видеопамяти почти не осталось ({max(free, 0)} МБ свободно): игре нужна "
+                                      "память, поэтому ИИ переношу на процессор. Перевод ИИ станет медленнее.")
+            try:
+                new = self.make_llm(self.engine, "off")
+            except Exception as e:  # noqa: BLE001
+                log.error("ИИ на процессоре не запустился: %s", e)
+                new = None
+            old = getattr(self.engine, "llm", None)
+            self.engine.llm = new
+            if old is not None:
+                try:
+                    old.save_cache()
+                except Exception:
+                    pass
+                old.server.stop()
+            if new is not None:
+                self.on_status("warning", "ИИ перенесён на процессор: видеопамять нужна игре.")
+            return
 
     def _stop_llm(self) -> None:
         llm = getattr(self.engine, "llm", None)

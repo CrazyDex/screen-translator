@@ -21,13 +21,14 @@ PROFILES = ("games", "reading")
 PROFILE_NAMES = {"games": "Игры", "reading": "Сайты и программы"}
 # Что меняется при смене профиля. Свои правки в каждом профиле запоминаются отдельно.
 PROFILE_KEYS = ("mode", "interval_ms", "display", "ai", "glossaries", "area", "region", "manual_hide_s",
-                "min_confidence")
+                "min_confidence", "ai_gpu")
 PROFILE_PRESETS = {
-    # Игры: быстро, сам следит за экраном, игровой словарь включён.
-    "games": {"mode": "auto", "interval_ms": 700, "display": "over", "ai": False,
+    # Игры: быстро, сам следит за экраном, игровой словарь включён. ИИ (если включат) — на процессоре:
+    # видеопамять нужна игре, вдвоём им её не хватает (тормоза, вылет, сброс драйвера).
+    "games": {"mode": "auto", "interval_ms": 700, "display": "over", "ai": False, "ai_gpu": "off",
               "glossaries": {"general": True, "games": True}, "area": "screen", "manual_hide_s": 0},
     # Сайты и программы: по горячей клавише, перевод ИИ (медленнее, но лучше), без игровых словарей.
-    "reading": {"mode": "manual", "interval_ms": 1500, "display": "over", "ai": True,
+    "reading": {"mode": "manual", "interval_ms": 1500, "display": "over", "ai": True, "ai_gpu": "auto",
                 "glossaries": {"general": True, "games": False}, "area": "screen", "manual_hide_s": 0},
 }
 

@@ -22,6 +22,7 @@ class Adapter:
     name: str
     vendor: int
     vram_mb: int      # своя видеопамять (у встроенной почти нет)
+    luid: int = 0     # чтобы найти эту видеокарту в счётчиках Windows (занятая видеопамять)
 
     @property
     def nvidia(self) -> bool:
@@ -91,7 +92,8 @@ def _dxgi_adapters() -> list[Adapter]:
                 if method(ad, 10, ctypes.POINTER(DESC1))(ad, ctypes.byref(d)) == 0 and not d.Flags & 2:
                     if "basic render" not in d.Description.lower():  # программный адаптер Microsoft
                         out.append(Adapter(i, d.Description.strip(), d.VendorId,
-                                           int(d.DedicatedVideoMemory // (1024 * 1024))))
+                                           int(d.DedicatedVideoMemory // (1024 * 1024)),
+                                           ((d.LuidHigh & 0xFFFFFFFF) << 32) | d.LuidLow))
             finally:
                 method(ad, 2)(ad)  # Release
             i += 1
@@ -139,3 +141,74 @@ def same_card(a: str, b: str) -> bool:
     """Название из DirectX и из Vulkan (llama.cpp) пишутся чуть по-разному: «Intel(R) UHD Graphics 620»."""
     x, y = _norm_name(a), _norm_name(b)
     return bool(x) and bool(y) and (x == y or x in y or y in x)
+
+
+# ИИ (TranslateGemma 4B) на видеокарте: файл модели + память на контекст и вычисления + то, что держат сам
+# Windows и открытые окна. На GTX 1050 (4 ГБ) модель 2,3 ГБ не загрузилась: драйвер сбросил карту.
+AI_EXTRA_MB = 2048
+
+
+def ai_need_mb(model_mb: int | None = None) -> int:
+    if not model_mb:
+        try:
+            from screen_translator.core import llm
+            mp = llm.model_path()
+            model_mb = int(mp.stat().st_size // (1024 * 1024)) if mp else 2400
+        except Exception:  # noqa: BLE001
+            model_mb = 2400
+    return model_mb + AI_EXTRA_MB
+
+
+def ai_fit(card: Adapter | None, model_mb: int | None = None) -> tuple[bool, str]:
+    """Потянет ли видеокарта ИИ. (да/нет, пояснение для пользователя)."""
+    if card is None:
+        return False, "видеокарта не выбрана — ИИ работает на процессоре"
+    need = ai_need_mb(model_mb)
+    gb = lambda mb: f"{mb / 1024:.1f}".replace(".", ",")  # noqa: E731
+    if not card.discrete:
+        return False, (f"{card.name} — встроенная видеокарта без своей видеопамяти. ИИ нужно {gb(need)} ГБ "
+                       "видеопамяти, поэтому он работает на процессоре.")
+    if card.vram_mb < need:
+        return False, (f"У видеокарты {card.name} {gb(card.vram_mb)} ГБ видеопамяти, а ИИ нужно {gb(need)} ГБ. "
+                       "На ней ИИ не поместится (видеокарта может зависнуть или сброситься), поэтому он работает на процессоре.")
+    return True, f"ИИ работает на видеокарте {card.name} ({gb(card.vram_mb)} ГБ, нужно {gb(need)} ГБ)."
+
+
+def vram_used_mb(card: Adapter) -> int | None:
+    """Сколько своей видеопамяти этой видеокарты сейчас занято всеми программами (игрой, нами, Windows).
+    Счётчик Windows «GPU Adapter Memory → Dedicated Usage»: есть у любой видеокарты, ничего на ней не запускает."""
+    if sys.platform != "win32" or not card.luid:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class VAL(ctypes.Structure):
+        _fields_ = [("CStatus", wintypes.DWORD), ("largeValue", ctypes.c_longlong)]
+
+    class ITEM(ctypes.Structure):
+        _fields_ = [("szName", ctypes.c_wchar_p), ("FmtValue", VAL)]
+
+    pdh = ctypes.WinDLL("pdh")
+    q, c = ctypes.c_void_p(), ctypes.c_void_p()
+    if pdh.PdhOpenQueryW(None, 0, ctypes.byref(q)) != 0:
+        return None
+    try:
+        if pdh.PdhAddEnglishCounterW(q, r"\GPU Adapter Memory(*)\Dedicated Usage", 0, ctypes.byref(c)) != 0:
+            return None
+        if pdh.PdhCollectQueryData(q) != 0:
+            return None
+        size, count = wintypes.DWORD(0), wintypes.DWORD(0)
+        pdh.PdhGetFormattedCounterArrayW(c, 0x400, ctypes.byref(size), ctypes.byref(count), None)
+        if not size.value:
+            return None
+        buf = (ctypes.c_byte * size.value)()
+        if pdh.PdhGetFormattedCounterArrayW(c, 0x400, ctypes.byref(size), ctypes.byref(count), buf) != 0:
+            return None
+        items = ctypes.cast(buf, ctypes.POINTER(ITEM))
+        tag = "luid_0x%08x_0x%08x" % (card.luid >> 32, card.luid & 0xFFFFFFFF)
+        used = [items[i].FmtValue.largeValue for i in range(count.value)
+                if (items[i].szName or "").lower().startswith(tag)]
+        return int(sum(used) // (1024 * 1024)) if used else None
+    finally:
+        pdh.PdhCloseQuery(q)
+

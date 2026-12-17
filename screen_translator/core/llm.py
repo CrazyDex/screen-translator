@@ -313,6 +313,7 @@ class LlmServer:
         self.port = 0
         self.device = "cpu"
         self.device_name = "процессор"
+        self.card = None  # видеокарта (gpus.Adapter), на которой работает ИИ
         self._lock = threading.Lock()
 
     def _device(self) -> tuple[str, str] | None:
@@ -321,9 +322,12 @@ class LlmServer:
         card = gpus.resolve(self.gpu)
         if card is None:
             return None
+        ok, why = gpus.ai_fit(card)
+        if not ok:
+            log.warning("ИИ на процессоре: %s", why)
+            return None
         devs = list_devices(self.exe)
-        if gpus.normalize(self.gpu) == "auto":
-            return pick_device(devs)  # самая мощная из тех, где модель поместится
+        self.card = card
         for d in devs:
             if gpus.same_card(card.name, d[1]):
                 return d[0], d[1]

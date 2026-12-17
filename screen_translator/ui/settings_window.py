@@ -221,6 +221,10 @@ class SettingsWindow(QWidget):
         row.addWidget(self.ai_gpu)
         row.addStretch(1)
         gl.addLayout(row)
+        # Видеокарта не потянет ИИ (мало видеопамяти, встроенная) — пункт недоступен и сказано почему.
+        self.ai_gpu_lbl = muted("")
+        self.ai_gpu_lbl.setWordWrap(True)
+        gl.addWidget(self.ai_gpu_lbl)
         row = QHBoxLayout()
         self.ai_btn = tip(QPushButton("Скачать модель ИИ (≈2,5 ГБ)"),
                           "Модель скачивается один раз с Hugging Face и проверяется по контрольной сумме.\n"
@@ -777,6 +781,7 @@ class SettingsWindow(QWidget):
                                     "«Автоматически» — самая мощная видеокарта компьютера (игровая, если есть).\n"
                                     "Быстрый перевод ускоряется только на NVIDIA, на других видеокартах он идёт на процессоре.")
         self._fill_gpu()
+        self._ai_gpu_fit()
         self.gpu.currentIndexChanged.connect(lambda i: self._set("gpu", self.gpu.itemData(i)))
         f.addRow("Видеокарта:", self.gpu)
         self.threads = tip(QSpinBox(), "Сколько ядер процессора отдать переводчику.\n"
@@ -875,6 +880,20 @@ class SettingsWindow(QWidget):
         if state == "downloading":
             self.cuda_bar.setValue(progress)
 
+    def _ai_gpu_fit(self) -> None:
+        """Пункт «ИИ на видеокарте» доступен, только если на выбранной видеокарте хватает видеопамяти."""
+        from screen_translator import gpus
+        ok, why = gpus.ai_fit(gpus.resolve(self.s.gpu))
+        item = self.ai_gpu.model().item(0)
+        if item is not None:
+            item.setEnabled(ok)
+        if not ok and self.ai_gpu.currentIndex() == 0:
+            self.ai_gpu.blockSignals(True)
+            self.ai_gpu.setCurrentIndex(1)
+            self.ai_gpu.blockSignals(False)
+        self.ai_gpu_lbl.setText(why if self.s.gpu != "off" else "")
+        self.ai_gpu_lbl.setVisible(bool(self.ai_gpu_lbl.text()))
+
     def _fill_gpu(self) -> None:
         """Список видеокарт этого компьютера: «Автоматически», каждая найденная и «Только процессор»."""
         from screen_translator import gpus
@@ -902,6 +921,8 @@ class SettingsWindow(QWidget):
         setattr(self.s, key, value)
         if key == "area":
             self._update_region_lbl()
+        if key == "gpu":
+            self._ai_gpu_fit()
         self.changed(key)
 
     def region_changed(self) -> None:
@@ -945,7 +966,8 @@ class SettingsWindow(QWidget):
         self.ingame.setChecked(self.s.ingame)
         self.ingame_games.setText(", ".join(self.s.ingame_games))
         self.ai_check.setCurrentIndex(self._ai_index())
-        self.ai_gpu.setCurrentIndex(["auto", "on", "off"].index(self.s.ai_gpu))
+        self.ai_gpu.setCurrentIndex(1 if self.s.ai_gpu == "off" else 0)
+        self._ai_gpu_fit()
         (self.area_region if self.s.area == "region" and self.s.region else self.area_screen).setChecked(True)
         i = self.monitor.findData(self.s.monitor)
         self.monitor.setCurrentIndex(max(0, i))
