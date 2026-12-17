@@ -658,6 +658,11 @@ class Worker(threading.Thread):
         zone = v if self._band_scan or self._band is None else self._band
         subs = [b for b in res.blocks if v[0] <= b.box[0] and b.box[2] <= v[2] and b.box[3] <= v[3] + 2
                 and b.box[1] >= v[1] + 0.55 * vh and zone[1] <= b.box[1] and b.box[3] <= zone[3] + 2]
+        # Субтитры — одна-две строки внизу. Если «внизу видео» оказалась половина страницы текста (за видео
+        # принят весь экран: страница грузилась, в углу мини-плеер), это не субтитры: иначе «полоса» во весь
+        # экран распознавалась по 7–8 с снова и снова.
+        if subs and (len(subs) > 3 or max(b.box[3] for b in subs) - min(b.box[1] for b in subs) > 0.3 * vh):
+            subs = []
         if subs:
             y0, y1 = min(b.box[1] for b in subs), max(b.box[3] for b in subs)
             pad = max(40, (y1 - y0) * 0.8)
