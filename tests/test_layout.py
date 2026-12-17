@@ -88,3 +88,9 @@ def test_short_centered_subtitle_lines_join():
                           Line("with them right away.", (468, 850, 754, 891))])
     assert len(blocks) == 1
 
+
+
+def test_centered_subtitle_with_much_shorter_first_line_joins():
+    from screen_translator.core.layout import Line, group_lines
+    assert len(group_lines([Line("that he figured out how", (459, 817, 767, 853)),
+                            Line("the Russian conversation usually starts.", (351, 851, 880, 887))])) == 1

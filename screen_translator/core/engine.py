@@ -98,6 +98,13 @@ class Engine:
                 if widened:
                     done.append((x0 + frame.left, y0 + frame.top, x1 + frame.left, y1 + frame.top))
             lines.sort(key=lambda ln: (ln.box[1], ln.box[0]))
+            # куски могут перекрываться (полоса субтитров и рамка видео): одна строка распознана дважды —
+            # без этого над субтитром висели две одинаковые плашки
+            uniq = []
+            for ln in lines:
+                if not any(_mostly_same_place(ln.box, u.box) for u in uniq):
+                    uniq.append(ln)
+            lines = uniq
             # готовые абзацы, на которые наехал расширенный кусок, распознаны заново — старые убираем
             keep = [k for k in keep if not any(k.box[0] < r[2] and k.box[2] > r[0] and k.box[1] < r[3]
                                                 and k.box[3] > r[1] for r in done)]

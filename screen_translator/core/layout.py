@@ -123,7 +123,7 @@ def _continues(prev: Line, nxt: Line) -> bool:
     if (a[-1].isalpha() or a[-1] == ",") and len(a.split()) >= 3 and len(b.split()) >= 3 \
             and (b[0].isupper() or b[0].islower()) \
             and _same_center(prev, nxt) and abs(prev.box[0] - nxt.box[0]) > 0.15 * h:
-        return -3 * h < nxt.box[0] - prev.box[0] < 3 * h
+        return abs(nxt.box[0] - prev.box[0]) < 6 * h  # по центру: строки разной длины
     if b[0].isupper() and a[-1].isalnum() and (len(a.split()) <= 7 or a[-1].isdigit()) \
             and not _prose_wrap(a, b):
         return False
