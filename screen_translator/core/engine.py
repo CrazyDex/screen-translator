@@ -141,6 +141,61 @@ class Engine:
                       {"lines": len(lines), "blocks": len(out)}, pending)
 
 
+def _norm(text: str) -> str:
+    return " ".join("".join(c if c.isalnum() else " " for c in text.lower()).split())
+
+
+def same_text(a: str, b: str) -> bool:
+    """Тот же ли это текст, прочитанный распознаванием чуть по-разному. Фон под надписью в игре или видео
+    меняется, и OCR каждый раз путает пару букв («Battle»/«Battie», лишняя запятая). Тот же текст — те же
+    слова (их число не меняется), те же цифры (сменившееся число — уже новый текст: здоровье, золото) и
+    почти те же буквы. Дописанное слово (автосубтитры) — новый текст."""
+    na, nb = _norm(a), _norm(b)
+    if na == nb:
+        return True
+    wa, wb = na.split(), nb.split()
+    if not wa or len(wa) != len(wb):
+        return False
+    if [c for c in na if c.isdigit()] != [c for c in nb if c.isdigit()]:
+        return False
+    import difflib
+    return difflib.SequenceMatcher(None, na, nb, autojunk=False).ratio() >= 0.85
+
+
+def box_iou(a, b) -> float:
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    if w <= 0 or h <= 0:
+        return 0.0
+    inter = w * h
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def steady_blocks(blocks: list[Block], prev: list[Block]) -> list[int]:
+    """Новый абзац — это уже показанный (то же место, тот же текст, прочитанный чуть иначе): оставляем
+    показанный целиком — его перевод, рамку и цвета. Иначе в игре под лупой перевод каждую секунду
+    менялся (OCR читал по-разному — переводчик переводил по-разному), а плашка прыгала на пару пикселей.
+    Меняет blocks на месте, возвращает номера абзацев, оставленных как были."""
+    used, out = {id(b) for b in blocks}, []
+    for i, b in enumerate(blocks):
+        if not b.lines:
+            continue
+        box, text = b.box, b.text
+        best, score = None, 0.5
+        for p in prev:
+            if id(p) in used or p is b or not p.lines or not p.translation:
+                continue
+            s = box_iou(box, p.box)
+            if s > score and same_text(text, p.text):
+                best, score = p, s
+        if best is not None:
+            used.add(id(best))
+            out.append(i)
+            blocks[i] = best
+    return out
+
+
 def needs_llm(text: str) -> bool:
     """Короткие подписи (кнопки, характеристики) быстрый переводчик со словарём переводит не хуже —
     ИИ тратим на фразы и предложения."""
