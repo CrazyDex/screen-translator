@@ -18,7 +18,8 @@ from dataclasses import dataclass
 from typing import Callable
 
 from screen_translator.core.capture import changed, changed_cells, looks_black, thumbnail
-from screen_translator.core.engine import Engine, Result, plan_crop, shift_blocks, small_gray, stale_blocks
+from screen_translator.core.engine import (Engine, Result, plan_crop, shift_blocks, small_gray, stale_blocks,
+                                           steady_blocks, box_iou)
 
 log = logging.getLogger(__name__)
 
@@ -100,6 +101,12 @@ class Worker(threading.Thread):
         self._band_misses = 0    # шагов подряд, когда в полосе не нашлось текста
         self._band_scan = True   # этот шаг распознаёт всё видео, а не полосу
         self._seen: list[tuple] = []  # (рамка экрана, миниатюра, область): что уже распознано и с какой картинки
+        # Надписи, которые меняются на экране, а текст тот же («Waiting.» → «Waiting..» → «Waiting...», мигающая
+        # подсказка, анимированный фон в игре под текстом): их рамки. Смена картинки под ними не прерывает ИИ —
+        # иначе ИИ бросал перевод главного текста каждые полсекунды и не переводил его никогда.
+        self._steady_boxes: list[tuple] = []
+        self._ocr_last: Result | None = None  # последнее распознанное (даже если не показано: ИИ прервали)
+        self._fresh = False  # сменили переводчик, словарь, область: прежние переводы не брать
 
     # --- команды из интерфейса ---
     def translate_now(self) -> None:
@@ -281,7 +288,8 @@ class Worker(threading.Thread):
                 checked = time.monotonic()
                 ref = self._refine_frame if self._refine_frame else (self._last_thumb, self._last_gray)
                 fr = self._grab(grabber).bgr
-                if self._touches_text(blocks, res.area, ref[0], thumbnail(fr), ref[1], small_gray(fr)):
+                if self._touches_text(self._live(blocks), res.area, ref[0], thumbnail(fr), ref[1], small_gray(fr),
+                                      everything=blocks):
                     return None  # текст на экране сменился — сначала новый кадр
             b = blocks[i]
             try:
@@ -402,6 +410,8 @@ class Worker(threading.Thread):
             if cmd == "stop":
                 return
             if cmd == "auto":
+                self._fresh = True
+                self._ocr_last = None
                 self.auto = arg
                 self._seen = []
                 self._last_thumb = self._base_thumb = None
@@ -409,17 +419,23 @@ class Worker(threading.Thread):
                 next_tick = time.monotonic()
                 continue
             if cmd == "spec":
+                self._fresh = True
+                self._ocr_last = None
                 self.spec = arg
                 self._seen = []
                 self._last_thumb = self._base_thumb = None
                 self._memory.clear()
                 continue
             if cmd == "reset":
+                self._fresh = True
+                self._ocr_last = None
                 self._seen = []
                 self._last_thumb = self._base_thumb = None
                 self._memory.clear()
                 continue
             if cmd == "call":
+                self._fresh = True
+                self._ocr_last = None
                 try:
                     arg(self.engine)
                 except Exception:
@@ -485,8 +501,10 @@ class Worker(threading.Thread):
             # экране (вкладки браузера, игра) он не успевает перевести ничего. Прерываем, только если
             # сменилась картинка под переводимыми абзацами.
             rb, rf = self._refine_blocks, self._refine_frame
-            if self._touches_text(res.blocks if res else [], area, last_thumb, thumb, last_gray, gray) or (
-                    rb and rf and rf[2] == area and self._touches_text(rb, area, rf[0], thumb, rf[1], gray)):
+            if self._touches_text(self._live(res.blocks) if res else [], area, last_thumb, thumb, last_gray, gray,
+                                  everything=res.blocks if res else None) or (
+                    rb and rf and rf[2] == area and self._touches_text(self._live(rb), area, rf[0], thumb, rf[1], gray,
+                                                                       everything=rb)):
                 self._screen_changed = True
             mem = self._recall(thumb, area)
             if mem is not None:  # экран стал как был (подсказка закрылась) — сразу его перевод
@@ -504,12 +522,24 @@ class Worker(threading.Thread):
                 self._last_result = new
                 self.on_result(new, "partial")
 
+    def _live(self, blocks):
+        """Абзацы без «мигающих» (см. _steady_boxes)."""
+        sb = self._steady_boxes
+        if not sb:
+            return list(blocks)
+        # сдвинутая копия (камера «сдвинулась») — та же надпись
+        return [b for b in blocks if not any(box_iou(b.box, s) > 0.5 for s in sb)]
+
     @staticmethod
-    def _touches_text(blocks, area, old_thumb, thumb, old_gray=None, gray=None) -> bool:
+    def _touches_text(blocks, area, old_thumb, thumb, old_gray=None, gray=None, everything=None) -> bool:
         """Сменилась картинка под абзацами или почти весь экран (другая страница, прокрутка).
-        С серыми кадрами абзац с теми же буквами (субтитр поверх идущего видео) не считается сменившимся."""
+        С серыми кадрами абзац с теми же буквами (субтитр поверх идущего видео) не считается сменившимся.
+        everything — все абзацы, если blocks — только их часть (без мигающих надписей): пустой blocks
+        тогда не значит «текста на экране нет»."""
         if old_thumb is None or thumb is None or old_thumb.shape != thumb.shape:
             return True
+        if not blocks and everything:
+            return float(changed_cells(old_thumb, thumb).mean()) > 0.3
         if not blocks:
             return float(changed_cells(old_thumb, thumb).mean()) > 0.3
         if old_gray is None and float(changed_cells(old_thumb, thumb).mean()) > 0.3:
@@ -525,7 +555,10 @@ class Worker(threading.Thread):
         if new is None or not self._moving or band is None or new.hidden is None:
             return new
         ids = {id(b) for b in new.blocks}
-        held = [b for b in res.blocks if id(b) not in ids and b.box[1] >= band[1] - 2 and b.box[3] <= band[3] + 2]
+        # Сдвинутая копия абзаца (камера в игре «сдвинулась») — тот же абзац: держать ещё и старый нельзя,
+        # иначе плашки удваивались каждый шаг (2, 4, 8, 16 одинаковых) и прыгали друг по другу.
+        texts = {b.text for b in new.blocks}
+        held = [b for b in res.blocks if id(b) not in ids and b.text not in texts and b.box[1] >= band[1] - 2 and b.box[3] <= band[3] + 2]
         if not held:
             return new
         blocks = list(new.blocks) + held
@@ -918,13 +951,45 @@ class Worker(threading.Thread):
             seen = (area[0], area[1], area[0] + area[2], area[1] + area[3])
             plan = self._video_plan(plan, area, frame, thumb)
         self._seen = self._seen[-11:] + [(seen, thumb, area)]
+        with self._shown_lock:  # что уже показано: тот же текст, прочитанный чуть иначе, переводить заново не надо
+            prev, ids = [], set()
+            fresh_start, self._fresh = self._fresh, False
+            last_ocr = self._ocr_last
+            for r, ar in ((self._base_result, self._base_area), (self._last_result, self._last_area),
+                          (last_ocr, last_ocr.area if last_ocr else None)):
+                if r is not None and ar == area and not fresh_start:
+                    for b in r.blocks:
+                        if id(b) not in ids:
+                            ids.add(id(b))
+                            prev.append(b)
+        kept = set()
         if plan is not None:
             crops, keep, holes = plan
+            kept = {id(b) for b in keep}
             res = self.engine.process(frame, self.spec.min_score, crops=crops, keep=keep)
             res.holes = holes
             log.debug("распознаны куски %s, оставлено абзацев %d", crops, len(keep))
         else:
             res = self.engine.process(frame, self.spec.min_score)
+        if not prev:
+            self._steady_boxes = []
+        if prev and res.blocks:
+            try:
+                fresh = [id(b) not in kept for b in res.blocks]  # распознаны сейчас, а не оставлены как были
+                same = steady_blocks(res.blocks, prev)
+                now = [tuple(b.box) for b in res.blocks]
+                # мигает: распознали заново (картинка под ним менялась), а текст тот же
+                self._steady_boxes = [bx for bx in self._steady_boxes if bx in now] + [
+                    now[i] for i in same if fresh[i] and now[i] not in self._steady_boxes]
+                if same:
+                    log.debug("тот же текст, что уже показан: оставлен прежний перевод у %d абзацев", len(same))
+                    llm = getattr(self.engine, "llm", None)
+                    if llm is not None and res.pending:  # прежний перевод уже от ИИ — ждать ИИ незачем
+                        done = {i for i in same if llm.cached(res.blocks[i].text) == res.blocks[i].translation}
+                        res.pending = [i for i in res.pending if i not in done]
+            except Exception as e:  # noqa: BLE001
+                log.debug("сверка с показанным: %s", e)
+        self._ocr_last = res
         if lens is None:
             self._learn_band(res)
             self._calm_video_text(res)
